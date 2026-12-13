@@ -57,9 +57,17 @@ internal sealed partial class ShellWindow : Window
             return FormatDuration(DateTimeOffset.UtcNow-since);
         if(activity is {Active:false,Stage:"Запрошена проверка…"})return "—";
         var state=_state;
-        if(state is null || !state.NextCloudPollUtc.TryGetValue(cloudId,out var next))
-            return "Ожидание первой проверки";
-        var seconds=Math.Max(0,(int)Math.Ceiling((next-DateTimeOffset.UtcNow).TotalSeconds));
+        return PollCountdownPresentation(
+            state is not null && state.NextCloudPollUtc.TryGetValue(cloudId,out var next)?next:null,
+            DateTimeOffset.UtcNow);
+    }
+    internal static string PollCountdownPresentation(DateTimeOffset? next,DateTimeOffset now)
+    {
+        if(next is null)return "Ожидание первой проверки";
+        // The scheduler uses MaxValue to suspend automatic retries until user action.
+        // It is a sentinel, not a scheduled date.
+        if(next.Value==DateTimeOffset.MaxValue)return "Приостановлен";
+        var seconds=Math.Max(0L,(long)Math.Ceiling((next.Value-now).TotalSeconds));
         return seconds>=3600
             ?$"{seconds/3600:00}:{seconds/60%60:00}:{seconds%60:00}"
             :$"{seconds/60:00}:{seconds%60:00}";

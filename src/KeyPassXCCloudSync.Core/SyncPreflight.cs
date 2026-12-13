@@ -33,7 +33,7 @@ internal static class PreflightAvailability
 }
 internal static class SyncPreflight
 {
-    private sealed record Node(string[] Parents,string Sha);
+    internal sealed record Node(string[] Parents,string Sha);
     private sealed record CloudInspection(
         CloudOptions Cloud,TopologyDocument? RemoteTopology,string? TopologyToken,
         string Sha,string? WorkingRevision,List<VersionInfo> Versions,
@@ -74,6 +74,60 @@ internal static class SyncPreflight
         }
         return missing?(bool?)null:false;
     }
+    // Pruning may remove old ancestors, but must not hide a cycle in the
+    // portion of the graph that is still available to this preflight.
+    private static bool HasKnownCycle(string[] candidates,Dictionary<string,Node> nodes)
+    {
+        var completed=new HashSet<string>(StringComparer.Ordinal);
+        var active=new HashSet<string>(StringComparer.Ordinal);
+        var todo=new Stack<(string Id,bool Exit)>();
+        foreach(var candidate in candidates)
+        {
+            todo.Push((candidate,false));
+            while(todo.TryPop(out var item))
+            {
+                if(item.Exit)
+                {
+                    active.Remove(item.Id);
+                    completed.Add(item.Id);
+                    continue;
+                }
+                if(completed.Contains(item.Id) || !nodes.TryGetValue(item.Id,out var node))continue;
+                if(!active.Add(item.Id))return true;
+                todo.Push((item.Id,true));
+                foreach(var parent in node.Parents)todo.Push((parent,false));
+            }
+        }
+        return false;
+    }
+
+    internal static PreflightOutcome ClassifyCandidates(IEnumerable<string> candidates,Dictionary<string,Node> nodes)
+    {
+        var unique=candidates.Distinct(StringComparer.Ordinal).ToArray();
+        if(unique.Length==0 || unique.Any(id=>!nodes.ContainsKey(id)) || HasKnownCycle(unique,nodes))
+            return PreflightOutcome.Undetermined;
+        var tips=new HashSet<string>(unique,StringComparer.Ordinal);
+        bool uncertain=false;
+        foreach(var a in unique)
+            foreach(var b in unique)
+            {
+                if(a==b)continue;
+                var result=IsAncestor(a,b,nodes);
+                if(result==true)tips.Remove(a);
+                if(result is null)uncertain=true;
+            }
+        // The reverse search through a pruned ancestor may be unknown.
+        // That cannot invalidate a positive path from the sole head to
+        // every candidate, including candidates on already merged branches.
+        if(tips.Count==1)
+        {
+            var head=tips.Single();
+            return unique.All(id=>IsAncestor(id,head,nodes)==true)
+                ?PreflightOutcome.NoConflict:PreflightOutcome.Undetermined;
+        }
+        return tips.Count==0 || uncertain?PreflightOutcome.Undetermined:PreflightOutcome.Conflict;
+    }
+
     internal static async Task<PreflightReport> CheckAsync(AppOptions cfg,CancellationToken ct)
     {
         var lines=new List<string>();
@@ -416,29 +470,13 @@ internal static class SyncPreflight
                 }
             }
             if(candidates.Count==0)throw new SyncSafetyException("Ни локальной KDBX, ни доступной версии в облаках нет.");
-            var unique=candidates.Distinct(StringComparer.Ordinal).ToArray();
-            var tips=new HashSet<string>(unique,StringComparer.Ordinal);
-            bool uncertain=false;
-            foreach(var a in unique)
-                foreach(var b in unique)
-                {
-                    if(a==b)continue;
-                    var result=IsAncestor(a,b,nodes);
-                    if(result==true)tips.Remove(a);
-                    if(result is null)uncertain=true;
-                }
-            PreflightOutcome outcome;
-            if(tips.Count==1)outcome=PreflightOutcome.NoConflict;
-            else if(uncertain)outcome=PreflightOutcome.Undetermined;
-            else outcome=PreflightOutcome.Conflict;
-            // An outdated or malformed graph must never produce a false green approval.
-            if(outcome==PreflightOutcome.NoConflict && uncertain)outcome=PreflightOutcome.Undetermined;
+            var outcome=ClassifyCandidates(candidates,nodes);
             var digest=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\n",fingerprint))));
             var headline=outcome switch
             {
-                PreflightOutcome.NoConflict=>"КОНФЛИКТА СРЕДИ ПРОВЕРЕННЫХ РЕПЛИК НЕ ОБНАРУЖЕНО: известные активные версии образуют одну цепочку.",
+                PreflightOutcome.NoConflict=>"КОНФЛИКТА СРЕДИ ПРОВЕРЕННЫХ РЕПЛИК НЕ ОБНАРУЖЕНО: подтверждена единственная актуальная версия, включающая историю всех активных версий.",
                 PreflightOutcome.Conflict=>"КОНФЛИКТ ОБНАРУЖЕН: существуют независимые версии KDBX. Автоматического объединения не будет.",
-                _=>"НЕВОЗМОЖНО ОДНОЗНАЧНО ПРОВЕРИТЬ: отсутствует подтверждённая история версий."
+                _=>"НЕВОЗМОЖНО ОДНОЗНАЧНО ПРОВЕРИТЬ: не удалось подтвердить родство активных версий KDBX по доступной истории."
             };
             var availability=skippedClouds.Count==0
                 ?"Проверены все облака ("+verifiedClouds+")."

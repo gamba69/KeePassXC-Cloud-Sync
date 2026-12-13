@@ -344,6 +344,26 @@ internal static class Program
                 ShellWindow.LoginActionPresentation("OFFLINE",false)==("Аккаунт",false));
             Pass("compact four-column dashboard and auth button states");
 
+            var pollNow=new DateTimeOffset(2026,12,13,10,0,0,TimeSpan.Zero);
+            Check("paused cloud poll uses a label instead of MaxValue arithmetic",
+                ShellWindow.PollCountdownPresentation(DateTimeOffset.MaxValue,pollNow)=="Приостановлен");
+            Check("missing poll deadline remains waiting for first check",
+                ShellWindow.PollCountdownPresentation(null,pollNow)=="Ожидание первой проверки");
+            Check("due and overdue poll countdowns remain zero",
+                ShellWindow.PollCountdownPresentation(pollNow,pollNow)=="00:00" &&
+                ShellWindow.PollCountdownPresentation(pollNow.AddSeconds(-1),pollNow)=="00:00");
+            Check("finite retry countdown preserves rounding and hour format",
+                ShellWindow.PollCountdownPresentation(pollNow.AddMilliseconds(59001),pollNow)=="01:00" &&
+                ShellWindow.PollCountdownPresentation(pollNow.AddSeconds(3661),pollNow)=="01:01:01");
+            Check("finite long countdown does not overflow Int32",
+                ShellWindow.PollCountdownPresentation(pollNow.AddSeconds(3600000000L),pollNow)=="1000000:00:00");
+            UiLang.Use("ru");
+            Check("paused poll Russian label",UiLang.T("Приостановлен")=="Приостановлен");
+            UiLang.Use("uk");
+            Check("paused poll Ukrainian label",UiLang.T("Приостановлен")=="Призупинено");
+            UiLang.Use("en");
+            Check("paused poll English label",UiLang.T("Приостановлен")=="Paused");
+
             // Avalonia 12 changed TextBox.Watermark to PlaceholderText.
             UiLang.Use("en");
             var input=UiKit.Input("", "Имя подключения");

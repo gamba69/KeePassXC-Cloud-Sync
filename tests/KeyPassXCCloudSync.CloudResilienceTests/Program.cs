@@ -138,6 +138,37 @@ Verify("unclassified startup failures fail closed",
 Verify("local access failures are configuration not global safety",
     Failure("S3",new UnauthorizedAccessException()).Kind==CloudFailureKind.Configuration);
 
+// A reverse walk through a deliberately pruned ancestor must not veto
+// a positively proven current head. These synthetic graphs exercise the
+// same classifier used by the read-only preflight, without real vaults.
+static Dictionary<string,SyncPreflight.Node> PreflightGraph(params (string Id,string[] Parents)[] versions)
+    =>versions.ToDictionary(v=>v.Id,v=>new SyncPreflight.Node(v.Parents,"same-hash"),StringComparer.Ordinal);
+
+var prunedChain=PreflightGraph(("A",["pruned"]),("B",["A"]),("C",["B"]));
+Verify("preflight permits proven head with pruned older ancestry",
+    SyncPreflight.ClassifyCandidates(["A","B","C","B"],prunedChain)==PreflightOutcome.NoConflict);
+Verify("preflight proven head is independent of candidate order",
+    SyncPreflight.ClassifyCandidates(["C","A","B"],prunedChain)==PreflightOutcome.NoConflict);
+Verify("preflight permits one verified candidate after pruning",
+    SyncPreflight.ClassifyCandidates(["A"],prunedChain)==PreflightOutcome.NoConflict);
+Verify("preflight permits a merged head despite unknown relations between its ancestors",
+    SyncPreflight.ClassifyCandidates(["A","B","M"],
+        PreflightGraph(("A",["pruned"]),("B",["pruned"]),("M",["A","B"])))==PreflightOutcome.NoConflict);
+Verify("preflight refuses to infer ancestry across a missing intermediate",
+    SyncPreflight.ClassifyCandidates(["A","C"],
+        PreflightGraph(("A",[]),("C",["missing"])))==PreflightOutcome.Undetermined);
+Verify("preflight preserves ambiguity for two unresolved pruned branches",
+    SyncPreflight.ClassifyCandidates(["A","B"],
+        PreflightGraph(("A",["pruned"]),("B",["pruned"])))==PreflightOutcome.Undetermined);
+Verify("preflight preserves a proven conflict even with identical hashes",
+    SyncPreflight.ClassifyCandidates(["A","B"],
+        PreflightGraph(("A",[]),("B",[])))==PreflightOutcome.Conflict);
+Verify("preflight refuses a known cycle even when there is a single candidate head",
+    SyncPreflight.ClassifyCandidates(["H"],
+        PreflightGraph(("A",["B"]),("B",["A"]),("H",["A"])))==PreflightOutcome.Undetermined);
+Verify("preflight refuses an absent candidate",
+    SyncPreflight.ClassifyCandidates(["missing"],prunedChain)==PreflightOutcome.Undetermined);
+
 
 foreach(var provider in new[]{"GoogleDrive","ProtonDrive","WebDAV","S3","CloudflareR2"})
 {

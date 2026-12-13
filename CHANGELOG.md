@@ -4,6 +4,43 @@ All notable application and repository changes are recorded here, newest first.
 This is the only release-history document. All other documentation describes
 only the latest application behavior.
 
+## [9.1.4] - 2026-12-13
+
+### Fixed
+
+- Display a paused cloud poll instead of a numeric countdown when automatic
+  retries are suspended pending authorization or configuration repair.
+- Use overflow-safe countdown arithmetic for finite deadlines; retain normal
+  retry countdowns and active operation timing. Localize the paused label.
+
+### Tests
+
+- Check paused, unscheduled, due and finite retry countdowns, long deadlines
+  and the Russian, Ukrainian and English paused labels.
+
+## [9.1.3] - 2026-12-13
+
+### Fixed
+
+- Synchronize the current application version in README, protocol reference
+  and security policy to satisfy the existing source audit.
+
+## [9.1.2] - 2026-12-13
+
+### Fixed
+
+- Allow activation after normal history pruning when every verified active
+  version is a proven ancestor of one current head. Do not let an unknown
+  reverse ancestry check override a positive proof.
+- Continue to block unresolved ancestry, independent branches and malformed
+  cyclic graphs. Clarify the preflight result without changing publication,
+  topology, cursor validation or the second preflight check.
+
+### Tests
+
+- Cover pruned linear and merged histories, duplicate and reordered candidates,
+  missing ancestry, independent same-hash branches and cyclic graphs.
+
 ## [9.1.1] - 2026-11-22
 
 ### Changed
