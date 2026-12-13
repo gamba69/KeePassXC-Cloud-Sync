@@ -10,13 +10,27 @@ namespace KeyPassXCCloudSync;
 // Unreachable replicas are explicitly reported as unverified, not conflict-free.
 internal enum PreflightOutcome { NoConflict, Conflict, Undetermined }
 internal sealed record PreflightReport(PreflightOutcome Outcome,string Detail,string Snapshot,
-    int VerifiedClouds=0,int UnavailableClouds=0);
+    int VerifiedClouds=0,int UnavailableClouds=0,IReadOnlyList<string>? UnavailableCloudIds=null)
+{
+    internal ActivationConflictPlan? Review {get;init;}
+    internal string? Summary {get;init;}
+}
 
 // Only a demonstrably unavailable transport may be excluded from an activation
 // preflight. Invalid identities, version graphs, revisions or topology documents
 // remain fatal; they are not an excuse to skip a replica and publish elsewhere.
 internal static class PreflightAvailability
 {
+    // RetryPaused is set only for authentication/configuration failures by
+    // CloudErrorPolicy. Do not turn an integrity failure into an unavailable cloud.
+    internal static bool ShouldSkipPaused(ReplicaStatus? status)
+        =>status is {RetryPaused:true} &&
+            status.State is ("NEEDS_AUTH" or "AUTH_ERROR" or "ERROR") &&
+            status.ProblemCode is not ("SAFETY" or "UNKNOWN");
+
+    internal static TimeSpan CloudBudget(CloudOptions cloud)
+        =>TimeSpan.FromSeconds(Math.Clamp((long)Math.Max(15,cloud.TimeoutSeconds)*6,15,90));
+
     internal static bool IsTemporary(CloudOptions cloud,Exception error)
     {
         // A replica whose bytes or ancestry cannot be trusted must NEVER be
@@ -128,8 +142,17 @@ internal static class SyncPreflight
         return tips.Count==0 || uncertain?PreflightOutcome.Undetermined:PreflightOutcome.Conflict;
     }
 
-    internal static async Task<PreflightReport> CheckAsync(AppOptions cfg,CancellationToken ct)
+    internal static bool ValidReviewGraph(string[] heads,Dictionary<string,Node> nodes)
+        =>heads.Length>=2 && heads.All(nodes.ContainsKey) &&
+            !HasKnownCycle(nodes.Keys.ToArray(),nodes) &&
+            nodes.Keys.All(id=>heads.Any(head=>IsAncestor(id,head,nodes)==true)) &&
+            heads.All(id=>!heads.Any(other=>other!=id && IsAncestor(id,other,nodes)==true));
+
+    internal static async Task<PreflightReport> CheckAsync(AppOptions cfg,CancellationToken ct,
+        IProgress<(string CloudId,string Stage)>? progress=null,PreflightContentCache? cache=null,
+        IReadOnlySet<string>? approvedExclusions=null)
     {
+        var contentCache=cache??new PreflightContentCache();
         var lines=new List<string>();
         string localHash="";
         try
@@ -156,6 +179,16 @@ internal static class SyncPreflight
             var seenVaultIds=new HashSet<string>(StringComparer.Ordinal);
             var knownByHash=new Dictionary<string,string>(StringComparer.Ordinal);
             var candidates=new List<string>();
+            var reviewMetadata=new Dictionary<string,VersionInfo>(StringComparer.Ordinal);
+            bool reviewMetadataConsistent=true;
+            var candidateSources=new Dictionary<string,HashSet<string>>(StringComparer.Ordinal);
+            void AddCandidate(string id,string source)
+            {
+                candidates.Add(id);
+                if(!candidateSources.TryGetValue(id,out var sources))
+                    candidateSources[id]=sources=new HashSet<string>(StringComparer.Ordinal);
+                sources.Add(source);
+            }
             var fingerprint=new List<string>{cfg.LocalFile,cfg.StateFile,localHash,state.LocalVersionId??"",state.VaultId??""};
             void AddVersion(VersionInfo v)
             {
@@ -172,9 +205,12 @@ internal static class SyncPreflight
                 {
                     if(existing.Sha!=v.Sha256 || !existing.Parents.SequenceEqual(v.Parents))
                         throw new SyncSafetyException("Несогласованные метаданные версии: "+v.VersionId);
+                    if(JsonSerializer.Serialize(reviewMetadata[v.VersionId],SyncJson.Default.VersionInfo)!=
+                        JsonSerializer.Serialize(v,SyncJson.Default.VersionInfo))reviewMetadataConsistent=false;
                     return;
                 }
                 nodes.Add(v.VersionId,new Node(v.Parents,v.Sha256));
+                reviewMetadata.Add(v.VersionId,v);
             }
             var history=Path.Combine(cfg.DataDirectory,"history");
             if(Directory.Exists(history))
@@ -206,7 +242,41 @@ internal static class SyncPreflight
             async Task<CloudInspection> InspectCloud(CloudOptions cloud,CancellationToken token)
             {
                 token.ThrowIfCancellationRequested();
-                using var budget=CloudDeadline.Start(cloud,token,6);
+                state.Clouds.TryGetValue(cloud.Name,out var status);
+                if(approvedExclusions?.Contains(cloud.CloudId)==true)
+                {
+                    if(status?.ProblemCode is "SAFETY" or "UNKNOWN")
+                        throw new SyncSafetyException("Непроверенное облако имеет ошибку безопасности: "+cloud.Name);
+                    progress?.Report((cloud.CloudId,"Не проверено"));
+                    return CloudInspection.Skipped(cloud,"Не входит в подтверждённый набор облаков; требуется отдельная проверка.");
+                }
+                if(PreflightAvailability.ShouldSkipPaused(status))
+                {
+                    progress?.Report((cloud.CloudId,"Приостановлен"));
+                    return CloudInspection.Skipped(cloud,
+                        "Автоматический опрос приостановлен. Восстановите авторизацию или исправьте настройки подключения.");
+                }
+                try
+                {
+                    var result=await InspectCloudCore(cloud,token);
+                    if(result.Unavailable is not null && status?.ProblemCode is ("SAFETY" or "UNKNOWN"))
+                        throw new SyncSafetyException("Не удалось повторно проверить облако с ошибкой безопасности: "+cloud.Name);
+                    progress?.Report((cloud.CloudId,result.Unavailable is null?"Проверено":"Не проверено"));
+                    return result;
+                }
+                catch(OperationCanceledException){throw;}
+                catch
+                {
+                    progress?.Report((cloud.CloudId,"Ошибка проверки"));
+                    throw;
+                }
+            }
+            async Task<CloudInspection> InspectCloudCore(CloudOptions cloud,CancellationToken token)
+            {
+                token.ThrowIfCancellationRequested();
+                progress?.Report((cloud.CloudId,"Проверка топологии…"));
+                using var budget=CancellationTokenSource.CreateLinkedTokenSource(token);
+                budget.CancelAfter(PreflightAvailability.CloudBudget(cloud));
                 try
                 {
                 var cloudToken=budget.Token;
@@ -221,18 +291,19 @@ internal static class SyncPreflight
                 string? cloudWorkingRevision=null;
                 if(!TopologyCoordinator.IsAuthorized(cloud))
                     return CloudInspection.Skipped(cloud,"Требуется авторизация");
-                using var store=engine.CreateStore(cloud);
+                using var store=new PreflightReadSession(cfg,cloud,engine,contentCache);
                 var prefix=cloud.RemoteDirectory;
-
-                var topologyToken=await V2Engine.RevisionAsync(store,prefix+"/topology.json",cloudToken);
-                if(topologyToken?.StartsWith("unknown-",StringComparison.Ordinal)==true)
-                    throw new SyncSafetyException("Невозможно однозначно проверить топологию в «"+cloud.Name+"».");
+                var topologyPath=prefix+"/topology.json";
+                var working=prefix+"/database.kdbx";
+                string[] rootPaths=[topologyPath,working];
+                var root=await store.ReadRootAsync(rootPaths,cloudToken);
+                var topologyItem=root[topologyPath];
+                var topologyToken=topologyItem?.Token;
                 cloudFingerprints.Add("topology-revision|"+cloud.CloudId+"|"+topologyToken);
-                if(topologyToken is not null)
+                if(topologyItem is not null)
                 {
-                    var currentTopology=await ReadJson(store,prefix+"/topology.json",
-                        TopologyJson.Default.TopologyDocument,cloudToken)
-                        ??throw new SyncSafetyException("Исчезла топология в облаке «"+cloud.Name+"».");
+                    var currentTopology=(await store.ReadManyJsonAsync([topologyItem],
+                        TopologyJson.Default.TopologyDocument,cloudToken))[0];
                     if(currentTopology.SchemaVersion!=1 ||
                        !Guid.TryParseExact(currentTopology.TopologyId,"N",out _) ||
                        !Guid.TryParseExact(currentTopology.ChangeId,"N",out _) ||
@@ -244,17 +315,15 @@ internal static class SyncPreflight
                         currentTopology.ChangeId!=topology.ChangeId))
                         throw new SyncSafetyException("Локальная топология отстаёт от «"+cloud.Name+
                             "». Дождитесь обновления в холостом режиме.");
-                    if(await V2Engine.RevisionAsync(store,prefix+"/topology.json",cloudToken)!=topologyToken)
-                        throw new SyncSafetyException("Топология облака «"+cloud.Name+
-                            "» изменилась во время проверки.");
                     cloudFingerprints.Add("topology-content|"+cloud.CloudId+"|"+
                         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
                             JsonSerializer.Serialize(currentTopology,TopologyJson.Default.TopologyDocument)))));
                 }
-                if(!state.V2Cursors.TryGetValue(cloud.CloudId,out var savedCursor) ||
-                   savedCursor.LastDeviceDiscoveryUtc is null)
+                var checkLegacy=!state.V2Cursors.TryGetValue(cloud.CloudId,out var savedCursor) ||
+                    savedCursor.LastDeviceDiscoveryUtc is null;
+                async Task CheckLegacyAsync()
                 {
-                    // Refuse any incompatible remote directory layout.
+                    if(!checkLegacy)return;
                     var incompatible=Temp();
                     try
                     {
@@ -263,71 +332,75 @@ internal static class SyncPreflight
                     }
                     finally{if(File.Exists(incompatible))File.Delete(incompatible);}
                 }
-                var working=prefix+"/database.kdbx";
-                var before=await V2Engine.RevisionAsync(store,working,cloudToken);
-                var workFile=Temp();
-                string sha="";
-                try
-                {
-                    var present=await store.DownloadAsync(working,workFile,cloudToken);
-                    if(present)
-                    {
-                        KdbxInspector.VerifyPublicHeader(workFile);
-                        sha=Hashes.Sha256(workFile);
-                    }
-                    if(present!=(before is not null))
-                        throw new SyncSafetyException("Файл в облаке «"+cloud.Name+"» изменился во время проверки.");
-                }
-                finally{if(File.Exists(workFile))File.Delete(workFile);}
-                var after=await V2Engine.RevisionAsync(store,working,cloudToken);
-                if(before!=after || (before?.StartsWith("unknown-",StringComparison.Ordinal)==true))
-                    throw new SyncSafetyException("Облако «"+cloud.Name+"» изменилось во время проверки или не сообщает ревизию.");
-                cloudFingerprints.Add(cloud.CloudId+"|"+cloud.Provider+"|"+cloud.RemoteDirectory+"|"+after+"|"+sha);
+                await CheckLegacyAsync();
+                progress?.Report((cloud.CloudId,"Проверка KDBX…"));
+                var sha=await store.ReadWorkingHashAsync(root[working],working,cloudToken);
                 cloudSha=sha;
-                cloudWorkingRevision=after;
-                cloudLines.Add(cloud.Name+": "+(sha.Length>0?"KDBX найдена, SHA-256 прочитан.":"рабочей KDBX пока нет."));
+                cloudWorkingRevision=root[working]?.Token;
+                cloudFingerprints.Add(cloud.CloudId+"|"+cloud.Provider+"|"+cloud.RemoteDirectory+"|"+cloudWorkingRevision+"|"+sha);
+                cloudLines.Add(cloud.Name+": "+(sha.Length>0
+                    ?localHash.Length==0?"KDBX найдена. Локальная KDBX отсутствует."
+                        :sha==localHash?"KDBX совпадает с локальной по SHA-256."
+                        :"KDBX отличается от локальной по SHA-256."
+                    :"рабочей KDBX пока нет."));
 
-                var versionListing=await store.ListAsync(prefix+"/versions",cloudToken);
-                foreach(var file in versionListing.OrderBy(x=>x.Path,StringComparer.Ordinal))
+                static bool VersionJson(string path)=>path.EndsWith(".json",StringComparison.OrdinalIgnoreCase) &&
+                    Guid.TryParseExact(Path.GetFileNameWithoutExtension(path),"N",out _);
+                bool ActivePointer(string path)=>VersionJson(path) &&
+                    (allowed is null || allowed.Contains(Path.GetFileNameWithoutExtension(path)));
+                progress?.Report((cloud.CloudId,"Проверка истории версий…"));
+                var versionListing=await store.ListAsync(prefix+"/versions",VersionJson,false,cloudToken);
+                var versions=await store.ReadManyJsonAsync(versionListing,SyncJson.Default.VersionInfo,cloudToken);
+                for(var i=0;i<versions.Length;i++)
                 {
-                    if(!file.Path.EndsWith(".json",StringComparison.OrdinalIgnoreCase))continue;
-                    var basename=Path.GetFileNameWithoutExtension(file.Path);
-                    if(!Guid.TryParseExact(basename,"N",out _))continue;
-                    var v=await ReadJson(store,file.Path,SyncJson.Default.VersionInfo,cloudToken)
-                        ??throw new SyncSafetyException("Исчезла метаинформация версии в «"+cloud.Name+"».");
-                    if(v.VersionId!=basename)throw new SyncSafetyException("Несовпадение ID метаданных.");
+                    var v=versions[i];
+                    if(v.VersionId!=Path.GetFileNameWithoutExtension(versionListing[i].Path))
+                        throw new SyncSafetyException("Несовпадение ID метаданных.");
                     cloudVersions.Add(v);
                     cloudFingerprints.Add(cloud.CloudId+"|metadata|"+v.VersionId+"|"+
                         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
                             JsonSerializer.Serialize(v,SyncJson.Default.VersionInfo)))));
                 }
-                var files=await store.ListAsync(prefix+"/devices",cloudToken);
-                foreach(var file in files.OrderBy(x=>x.Path,StringComparer.Ordinal))
+                progress?.Report((cloud.CloudId,"Проверка указателей компьютеров…"));
+                var files=await store.ListAsync(prefix+"/devices",ActivePointer,true,cloudToken);
+                var devicePointers=await store.ReadManyJsonAsync(files,SyncJson.Default.V2DevicePointer,cloudToken);
+                for(var i=0;i<files.Length;i++)
                 {
-                    if(!file.Path.EndsWith(".json",StringComparison.OrdinalIgnoreCase))continue;
+                    var file=files[i];
                     var id=Path.GetFileNameWithoutExtension(file.Path);
-                    if(!Guid.TryParseExact(id,"N",out _) || allowed is not null && !allowed.Contains(id))continue;
-                    var pointerRevision=await V2Engine.RevisionAsync(store,file.Path,cloudToken);
-                    if(pointerRevision is null || pointerRevision.StartsWith("unknown-",StringComparison.Ordinal))
-                        throw new SyncSafetyException("Нельзя надёжно определить ревизию указателя компьютера в «"+cloud.Name+"».");
-                    var pointer=await ReadJson(store,file.Path,SyncJson.Default.V2DevicePointer,cloudToken)
-                        ??throw new SyncSafetyException("Исчез указатель компьютера в «"+cloud.Name+"».");
+                    var pointerRevision=file.Token;
+                    var pointer=devicePointers[i];
                     if(pointer.SchemaVersion!=2 || pointer.InstallationId!=id ||
                         !Guid.TryParseExact(pointer.VaultId,"N",out _) ||
                         !Guid.TryParseExact(pointer.VersionId,"N",out _))
                         throw new SyncSafetyException("Некорректный указатель компьютера в «"+cloud.Name+"».");
                     if(state.VaultId is not null && state.VaultId!=pointer.VaultId)
                         throw new SyncSafetyException("В облаке обнаружена другая база (VaultId).");
-                    var pointerAfter=await V2Engine.RevisionAsync(store,file.Path,cloudToken);
-                    if(pointerAfter!=pointerRevision)
-                        throw new SyncSafetyException("Указатель компьютера изменился во время проверки «"+cloud.Name+"».");
                     cloudPointers.Add(pointer);
                     if(savedCursor is null || !savedCursor.DeviceRevisions.TryGetValue(id,out var priorRev) ||
                         priorRev!=pointerRevision)
                         announced.Add(pointer.VersionId);
                     cloudFingerprints.Add(cloud.CloudId+"|"+pointer.InstallationId+"|"+pointer.VersionId+"|"+
-                        pointer.VaultId+"|"+pointer.TopologyRevision+"|"+pointerRevision);
+                        pointer.VaultId+"|"+pointer.TopologyRevision+"|"+pointerRevision+"|"+
+                        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+                            JsonSerializer.Serialize(pointer,SyncJson.Default.V2DevicePointer)))));
                 }
+                // New observations, not a cached repeat. Detect changed, added and
+                // removed relevant objects, and keep all graph validation below.
+                progress?.Report((cloud.CloudId,"Повторная сверка каталогов…"));
+                store.Refresh();
+                var freshRoot=await store.ReadRootAsync(rootPaths,cloudToken);
+                var freshVersions=await store.ListAsync(prefix+"/versions",VersionJson,false,cloudToken);
+                var freshPointers=await store.ListAsync(prefix+"/devices",ActivePointer,true,cloudToken);
+                if(rootPaths.Any(path=>root[path]!=freshRoot[path]) ||
+                    !PreflightReadSession.SameInventory(versionListing,freshVersions) ||
+                    !PreflightReadSession.SameInventory(files,freshPointers))
+                    throw new SyncSafetyException("Инвентарь облака изменился во время проверки: "+cloud.Name);
+                await CheckLegacyAsync();
+                cloudToken.ThrowIfCancellationRequested();
+                store.CommitVerifiedContent();
+                var metrics=store.MetricsLine();
+                if(metrics.Length>0)cloudLines.Add(metrics);
                 return new CloudInspection(cloud,remoteDocument,topologyToken,cloudSha,cloudWorkingRevision,
                     cloudVersions,cloudPointers,cloudFingerprints,cloudLines,announced);
                 }
@@ -338,6 +411,7 @@ internal static class SyncPreflight
                 {return CloudInspection.Skipped(cloud,error.GetType().Name+": "+error.Message);}
             }
             var inspected=await ParallelCloudRunner.RunAsync(cfg.Clouds,InspectCloud,ct);
+            ct.ThrowIfCancellationRequested();
             int verifiedClouds=0;
             var skippedClouds=new List<string>();
             foreach(var observation in inspected)
@@ -390,12 +464,13 @@ internal static class SyncPreflight
             var localParents=localHistoryIds.SelectMany(id=>nodes[id].Parents)
                 .ToHashSet(StringComparer.Ordinal);
             foreach(var localId in localHistoryIds)
-                if(!localParents.Contains(localId))candidates.Add(localId);
+                if(!localParents.Contains(localId))AddCandidate(localId,"Локальная история");
             foreach(var pointer in pointers)
             {
                 if(!nodes.ContainsKey(pointer.VersionId))
                     throw new SyncSafetyException("Версия указателя компьютера недоступна в истории: "+pointer.VersionId);
-                candidates.Add(pointer.VersionId);
+                foreach(var observation in inspected.Where(o=>o.Pointers.Any(p=>p.VersionId==pointer.VersionId)))
+                    AddCandidate(pointer.VersionId,observation.Cloud.Name+" / указатель компьютера");
             }
             // The actual sync engine loads LOCAL metadata plus metadata reachable
             // from active device pointers. An orphan file in versions/ must not
@@ -426,7 +501,7 @@ internal static class SyncPreflight
                     if(cursor.WorkingVersionId is null ||
                         !nodes.TryGetValue(cursor.WorkingVersionId,out var current) || current.Sha!=sha)
                         throw new SyncSafetyException("Не удалось подтвердить курсор неизменённого облака «"+cloud.Name+"».");
-                    candidates.Add(cursor.WorkingVersionId);
+                    AddCandidate(cursor.WorkingVersionId,cloud.Name+" / KDBX");
                     continue;
                 }
                 var hasKnown=knownByHash.TryGetValue(sha,out var id);
@@ -441,7 +516,7 @@ internal static class SyncPreflight
                     nodes[id]=new Node(parent is null?[]:[parent],sha);
                     knownByHash.TryAdd(sha,id);
                 }
-                candidates.Add(id!);
+                AddCandidate(id!,cloud.Name+" / KDBX");
             }
             if(localHash.Length>0)
             {
@@ -449,7 +524,7 @@ internal static class SyncPreflight
                 {
                     if(!nodes.TryGetValue(state.LocalVersionId,out var localKnown) || localKnown.Sha!=localHash)
                         throw new SyncSafetyException("Нет подтверждённой локальной истории последней версии KDBX.");
-                    candidates.Add(state.LocalVersionId);
+                    AddCandidate(state.LocalVersionId,"Локальная KDBX");
                 }
                 else
                 {
@@ -459,18 +534,59 @@ internal static class SyncPreflight
                     var matches=nodes.Where(x=>(reachable.Contains(x.Key) || x.Key.StartsWith("external:",StringComparison.Ordinal))
                         && x.Value.Sha==localHash).Select(x=>x.Key).ToArray();
                     if(state.LocalVersionId is null && matches.Length==1)
-                        candidates.Add(matches[0]);
+                        AddCandidate(matches[0],"Локальная KDBX");
                     else
                     {
                         const string localId="local:pending";
                         var parent=state.LocalVersionId;
                         nodes[localId]=new Node(parent is null?[]:[parent],localHash);
-                        candidates.Add(localId);
+                        AddCandidate(localId,"Локальная KDBX");
                     }
                 }
             }
             if(candidates.Count==0)throw new SyncSafetyException("Ни локальной KDBX, ни доступной версии в облаках нет.");
             var outcome=ClassifyCandidates(candidates,nodes);
+            ActivationConflictPlan? review=null;
+            if(outcome!=PreflightOutcome.NoConflict)
+            {
+                var unique=candidates.Distinct(StringComparer.Ordinal).ToArray();
+                var heads=unique.Where(a=>!unique.Any(b=>a!=b && IsAncestor(a,b,nodes)==true))
+                    .OrderBy(id=>id,StringComparer.Ordinal).ToArray();
+                var diagnosticIds=heads.Length>1?heads:unique;
+                lines.Add("Активные версии, требующие сверки:\n- "+string.Join("\n- ",
+                    diagnosticIds.Select(id=>id+": "+string.Join(", ",candidateSources[id].OrderBy(x=>x,StringComparer.Ordinal)))));
+                // Preserve verified branches only. Do not conflate a malformed
+                // graph or an unavailable cloud with an ordinary manual review.
+                var localId=unique.SingleOrDefault(id=>candidateSources[id].Contains("Локальная KDBX"));
+                if(reviewMetadataConsistent && localId is not null && localHash.Length>0 &&
+                   seenVaultIds.Count==1 && (state.LocalVersionId is null || Guid.TryParseExact(state.LocalVersionId,"N",out _)) &&
+                   ActivationConflictPlan.CanPrepare(heads,localId,nodes,skippedClouds.Count,
+                       HasKnownCycle(nodes.Keys.ToArray(),nodes)))
+                {
+                    var required=new HashSet<string>(StringComparer.Ordinal);
+                    var pending=new Stack<string>(heads);
+                    while(pending.TryPop(out var id))
+                    {
+                        if(!nodes.TryGetValue(id,out var node) || !required.Add(id))continue;
+                        foreach(var parent in node.Parents)pending.Push(parent);
+                    }
+                    var graph=nodes.Where(x=>required.Contains(x.Key)).ToDictionary(x=>x.Key,x=>x.Value,StringComparer.Ordinal);
+                    var metadata=reviewMetadata.Values.Where(v=>required.Contains(v.VersionId))
+                        .OrderBy(v=>v.VersionId,StringComparer.Ordinal).ToArray();
+                    if(unique.All(required.Contains) && ValidReviewGraph(heads,graph) &&
+                       graph.Keys.All(id=>id==ActivationConflictPlan.PendingLocalId || reviewMetadata.ContainsKey(id)) &&
+                       metadata.All(v=>v.Parents.All(parent=>Guid.TryParseExact(parent,"N",out _))))
+                    {
+                        var branches=heads.Select(id=>new ActivationConflictBranch(id,nodes[id].Sha,
+                            inspected.Where(o=>o.Unavailable is null && o.Sha==nodes[id].Sha)
+                                .Select(o=>new ActivationConflictSource(o.Cloud,o.Cloud.RemoteDirectory+"/database.kdbx"))
+                                .Concat(inspected.Where(o=>o.Versions.Any(v=>v.VersionId==id))
+                                    .Select(o=>new ActivationConflictSource(o.Cloud,o.Cloud.RemoteDirectory+"/versions/"+id+".kdbx")))
+                                .ToArray())).ToArray();
+                        review=new ActivationConflictPlan(seenVaultIds.Single(),state.LocalVersionId,localId,localHash,metadata,branches);
+                    }
+                }
+            }
             var digest=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\n",fingerprint))));
             var headline=outcome switch
             {
@@ -478,15 +594,16 @@ internal static class SyncPreflight
                 PreflightOutcome.Conflict=>"КОНФЛИКТ ОБНАРУЖЕН: существуют независимые версии KDBX. Автоматического объединения не будет.",
                 _=>"НЕВОЗМОЖНО ОДНОЗНАЧНО ПРОВЕРИТЬ: не удалось подтвердить родство активных версий KDBX по доступной истории."
             };
-            var availability=skippedClouds.Count==0
-                ?"Проверены все облака ("+verifiedClouds+")."
-                :"ЧАСТИЧНАЯ ПРОВЕРКА: проверено "+verifiedClouds+" из "+cfg.Clouds.Count+
-                    ". Непроверенные облака НЕ считаются безопасными и не будут перезаписаны без собственной проверки:\n- "+
-                    string.Join("\n- ",skippedClouds)+
-                    "\nПосле восстановления необходимо проверить историю, VaultId и топологию каждой реплики. Возможен конфликт.";
+            var verifiedNames=string.Join(", ",inspected.Where(o=>o.Unavailable is null).Select(o=>o.Cloud.Name));
+            var availability="Проверено облаков: "+verifiedClouds+" из "+cfg.Clouds.Count+" ("+verifiedNames+").";
+            if(skippedClouds.Count>0)
+                availability+="\nНе проверены:\n- "+string.Join("\n- ",skippedClouds)+
+                    "\nНепроверенные облака не считаются безопасными. После восстановления доступа необходима отдельная проверка истории, VaultId и топологии; возможен конфликт.";
             return new PreflightReport(outcome,headline+"\n\n"+availability+"\n\n"+string.Join("\n",lines)+
                 "\n\nРезультат действителен только на момент проверки. Перед включением выполняется повторная сверка.",
-                digest,verifiedClouds,skippedClouds.Count);
+                digest,verifiedClouds,skippedClouds.Count,
+                inspected.Where(o=>o.Unavailable is not null).Select(o=>o.Cloud.CloudId).ToArray())
+                {Review=review,Summary=headline+"\n\n"+availability};
         }
         catch(OperationCanceledException){throw;}
         catch(Exception e)

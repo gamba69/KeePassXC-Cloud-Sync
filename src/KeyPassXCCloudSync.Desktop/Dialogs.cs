@@ -75,7 +75,7 @@ internal sealed class MessageDialog : Window
 {
     private bool _accepted;
     private void Finish(bool accepted){_accepted=accepted;Close(accepted);}
-    private MessageDialog(string heading,string body,bool confirm,bool danger=false,string? approvalText=null)
+    private MessageDialog(string heading,string body,bool confirm,bool danger=false,string? approvalText=null,string? diagnostics=null)
     {
         Title=UiLang.T(heading);
         Width=485;MinWidth=390;SizeToContent=SizeToContent.Height;MaxHeight=560;
@@ -106,6 +106,38 @@ internal sealed class MessageDialog : Window
         var text=UiKit.Stack(10);
         text.Children.Add(headingRow);
         text.Children.Add(UiKit.Text(body,13));
+        if(!string.IsNullOrWhiteSpace(diagnostics))
+        {
+            // Use the same application surface as the surrounding dialog, not
+            // the FluentTheme Expander's independent black/gray surfaces.
+            var disclosure=UiKit.Stack(0);
+            var details=UiKit.Card(disclosure,UiKit.Dark);
+            details.Padding=new Thickness(0);
+            var headerRow=new Grid{ColumnDefinitions=new ColumnDefinitions("*,Auto"),ColumnSpacing=8};
+            headerRow.Children.Add(UiKit.Text("Подробности проверки",13,true));
+            var arrow=UiKit.Text("▸",14,true);
+            Grid.SetColumn(arrow,1);headerRow.Children.Add(arrow);
+            var hover=new SolidColorBrush(Color.Parse(UiKit.Dark?"#243b56":"#dbeafe"));
+            var header=new Button{Content=headerRow,HorizontalAlignment=HorizontalAlignment.Stretch,
+                HorizontalContentAlignment=HorizontalAlignment.Stretch,Padding=new Thickness(12,9),
+                Background=details.Background,BorderBrush=details.BorderBrush,
+                BorderThickness=new Thickness(0),Foreground=UiKit.LabelColor};
+            header.Resources["ButtonBackground"]=details.Background!;
+            header.Resources["ButtonBackgroundPointerOver"]=hover;
+            header.Resources["ButtonBackgroundPressed"]=hover;
+            header.Resources["ButtonBorderBrushPointerOver"]=details.BorderBrush!;
+            header.Resources["ButtonBorderBrushPressed"]=details.BorderBrush!;
+            var detailBody=new Border{Child=UiKit.Text(diagnostics,12),Padding=new Thickness(12,8,12,12),
+                Background=details.Background,BorderBrush=details.BorderBrush,
+                BorderThickness=new Thickness(0,1,0,0),IsVisible=false};
+            header.Click+=(_,_)=>
+            {
+                detailBody.IsVisible=!detailBody.IsVisible;
+                arrow.Text=detailBody.IsVisible?"▾":"▸";
+            };
+            disclosure.Children.Add(header);disclosure.Children.Add(detailBody);
+            text.Children.Add(details);
+        }
         var card=UiKit.Card(text,UiKit.Dark);
         card.Padding=new Thickness(14,12);
         card.Margin=new Thickness(12);
@@ -117,10 +149,10 @@ internal sealed class MessageDialog : Window
     }
     internal static Task<bool> Ask(Window owner,string title,string message,bool danger=false)
         =>new MessageDialog(title,message,true,danger).ShowDialog<bool>(owner);
-    internal static Task<bool> AskAction(Window owner,string title,string message,string accept,bool danger=false)
-        =>new MessageDialog(title,message,true,danger,accept).ShowDialog<bool>(owner);
-    internal static Task<bool> Info(Window owner,string title,string message)
-        =>new MessageDialog(title,message,false).ShowDialog<bool>(owner);
+    internal static Task<bool> AskAction(Window owner,string title,string message,string accept,bool danger=false,string? diagnostics=null)
+        =>new MessageDialog(title,message,true,danger,accept,diagnostics).ShowDialog<bool>(owner);
+    internal static Task<bool> Info(Window owner,string title,string message,string? diagnostics=null)
+        =>new MessageDialog(title,message,false,diagnostics:diagnostics).ShowDialog<bool>(owner);
     internal static Task<bool> AskStandalone(string title,string message,bool danger=false)
     {
         var dialog=new MessageDialog(title,message,true,danger)

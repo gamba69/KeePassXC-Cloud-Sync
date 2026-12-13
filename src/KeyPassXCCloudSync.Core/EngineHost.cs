@@ -25,6 +25,7 @@ internal sealed class EngineHost : IDisposable
     private readonly List<Task> _retiredSchedulers=new();
     private Task? _statisticsJob;
     private CancellationTokenSource? _statisticsCancel;
+    private int _activationInProgress;
     internal CloudActivityTracker Activity {get;}=new();
     private readonly object _progressLock=new();
     private EngineProgress _progress=new("WAIT", "Ожидаю настройки", null);
@@ -126,7 +127,7 @@ internal sealed class EngineHost : IDisposable
         if(reservation is null)return;
         reservation.Dispose();
     }
-    internal void ApplyConfig(AppOptions cfg,IDatabaseReservation? reservation=null)
+    internal void ApplyConfig(AppOptions cfg,IDatabaseReservation? reservation=null,bool resumeCredentialEdits=true)
     {
         var previousConfig=_cfg;
         var identity=Identity(cfg.LocalFile);
@@ -153,7 +154,7 @@ internal sealed class EngineHost : IDisposable
         // The serialized cloud options alone cannot detect that change. Retry
         // only previously authentication-paused providers, and never assume a
         // CLI executable means that a Proton session has been authenticated.
-        if(previousConfig is not null &&
+        if(resumeCredentialEdits && previousConfig is not null &&
            string.Equals(previousConfig.StateFile,cfg.StateFile,
                PlatformServices.Current.Paths.PathComparison))
         {
@@ -315,16 +316,32 @@ internal sealed class EngineHost : IDisposable
         finally {Gate.Release();}
     }
 
+    internal void SetActivationInProgress(bool active)
+    {
+        Interlocked.Exchange(ref _activationInProgress,active?1:0);
+        if(active)
+        {
+            try{_statisticsCancel?.Cancel();}catch(ObjectDisposedException){}
+        }
+        else SignalWake();
+    }
+    internal async Task WaitForActivationStatisticsAsync(CancellationToken ct)
+    {
+        var job=_statisticsJob;
+        if(job is not null)await job.WaitAsync(ct);
+    }
+
     // Statistics exchange may take many provider requests. Serialize only
     // the state snapshots and final merge; keep all statistics HTTP/CLI I/O
     // off the global KDBX state semaphore.
     private void StartStatisticsJob(AppOptions cfg,SyncLog log)
     {
-        if(_statisticsJob is {IsCompleted:false})return;
+        if(Volatile.Read(ref _activationInProgress)!=0 || _statisticsJob is {IsCompleted:false})return;
         var job=UsageExchange.CreateBackgroundJob(cfg,log);
         if(job is null)return;
         var jobCancel=CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
         _statisticsCancel=jobCancel;
+        if(Volatile.Read(ref _activationInProgress)!=0)jobCancel.Cancel();
         _statisticsJob=Task.Run(async ()=>
         {
             try
@@ -376,7 +393,7 @@ internal sealed class EngineHost : IDisposable
                             if(idle.Reload)
                                 SharedConfigurationReloaded?.Invoke();
                             if(!idle.Left)
-                                await UsageExchange.RunAsync(cfg,log,_stop.Token);
+                                StartStatisticsJob(cfg,log);
                         }
                         catch(OperationCanceledException) when(_stop.IsCancellationRequested){break;}
                         catch(Exception e)
@@ -390,9 +407,12 @@ internal sealed class EngineHost : IDisposable
                         try{UsageStatistics.Record(cfg,idleState);}
                         catch(Exception e){log.Warn("Usage counter error: "+e.Message);}
                         Updated?.Invoke(idleState);
-                        var nextCloud=cfg.Clouds.Select(c=>idleState.NextCloudPollUtc.TryGetValue(c.CloudId,out var due)
-                            ?Math.Max(1,(int)Math.Ceiling((due-DateTimeOffset.UtcNow).TotalSeconds)):1)
-                            .DefaultIfEmpty(60).Min();
+                        var now=DateTimeOffset.UtcNow;
+                        var nextCloud=cfg.Clouds
+                            .Where(c=>CloudErrorPolicy.MayAutoScan(idleState,c.Name,c.CloudId,null))
+                            .Select(c=>CloudScanSchedule.PausedPollWaitSeconds(
+                                idleState.NextCloudPollUtc.TryGetValue(c.CloudId,out var due)?due:null,now))
+                            .DefaultIfEmpty(86400).Min();
                         var usage=UsageStatistics.Load(cfg);
                         var statsSeconds=usage.LastPublishedUtc is { } published
                             ?(int)Math.Ceiling((published.AddMinutes(cfg.StatsPublishMinutes)-

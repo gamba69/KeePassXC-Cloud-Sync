@@ -36,14 +36,26 @@ internal sealed class WindowsCliRunner : IPlatformCliRunner
                    diagnostic.Contains("authentication required",StringComparison.OrdinalIgnoreCase))
                     throw new CloudTransportException("PROTON_AUTH",CloudFailureKind.Authentication,
                         "Proton Drive CLI session requires login");
-                throw new IOException($"Proton Drive CLI operation failed (exit {process.ExitCode}); consult Proton CLI logs");
+                throw new CloudTransportException("CLI_FAILED",CloudFailureKind.Unknown,
+                    $"Proton Drive CLI operation failed (exit {process.ExitCode}); consult Proton CLI logs");
             }
             return output;
         }
+        catch(OperationCanceledException) when(!cancellationToken.IsCancellationRequested && timeout.IsCancellationRequested)
+        {
+            TryKill(process);
+            throw new CloudTransportException("CLI_TIMEOUT",CloudFailureKind.Transient,"Proton Drive CLI operation timed out");
+        }
         catch
         {
-            if(!process.HasExited)process.Kill(entireProcessTree:true);
+            TryKill(process);
             throw;
         }
+    }
+    private static void TryKill(Process process)
+    {
+        try{if(!process.HasExited)process.Kill(entireProcessTree:true);}
+        catch(InvalidOperationException){}
+        catch(System.ComponentModel.Win32Exception){}
     }
 }

@@ -92,7 +92,12 @@ public sealed partial class GuiApp : Application
             Shell.Closing+=(_,e)=>
             {
                 if(_allowExit)Shell.FlushWindowPlacement();
-                else{e.Cancel=true;HideMainWindowToTray();}
+                else
+                {
+                    e.Cancel=true;
+                    if(trayReady)HideMainWindowToTray();
+                    else Shell.WindowState=WindowState.Minimized;
+                }
             };
             // Avalonia 12 WindowState is a DirectProperty; PropertyChanged still reports it.
             Shell.PropertyChanged+=(_,e)=>
@@ -190,9 +195,15 @@ public sealed partial class GuiApp : Application
     private void HideMainWindowToTray()
     {
         if(_allowExit || Shell is not { } shell || !shell.IsVisible)return;
+        // Startup-to-tray has no taskbar window and must remain silent.
+        // IsVisible above also makes a second queued minimize/close a no-op.
+        var wasInTaskbar=shell.ShowInTaskbar;
         shell.SuspendPlacementForHide();
         shell.ShowInTaskbar=false;
         shell.Hide();
+        if(wasInTaskbar)
+            BackgroundNotification.Send(Notifications,shell,Engine?.Current?.SyncEnabled,
+                _allowExit || _exitConfirmationOpen || _updateExitPending);
     }
 
     internal void OpenWindow(int tab=-1)

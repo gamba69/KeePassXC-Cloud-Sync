@@ -45,6 +45,7 @@ public sealed class ReplicaStatus
     public int ConsecutiveFailures {get;set;}
     public bool RetryPaused {get;set;}
     public bool RecoveryPending {get;set;}
+    public DateTimeOffset? ActivationDeferredUntilUtc {get;set;}
     public DateTimeOffset? LastCheckedUtc {get;set;}
     public string? CurrentSha256 {get;set;}
     public string? CurrentVersionId {get;set;}
@@ -64,6 +65,7 @@ public sealed class AppState
     public string Result {get;set;}="NeverRun";
     public string? Error {get;set;}
     public bool Conflict {get;set;}
+    public bool ActivationReviewPending {get;set;}
     public string[] ConflictVersionIds {get;set;}=[];
     public Dictionary<string,ReplicaStatus> Clouds {get;set;}=new(StringComparer.OrdinalIgnoreCase);
     // V2: small persistent cursors. No remote KDBX or history download on unchanged polls.

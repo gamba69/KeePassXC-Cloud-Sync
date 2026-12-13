@@ -370,7 +370,7 @@ internal static class TopologyCoordinator
             else await store.UploadAsync(tmp,Key(c),remote is null?WriteMode.CreateNew:WriteMode.Replace,ct);
             // Piggyback topology revision onto the existing per-device pointer.
             // Idle polls do not request topology.json separately.
-            if(announceKdbxPointer && state.LocalVersionId is {Length:>0} ver)
+            if(announceKdbxPointer && !state.ActivationReviewPending && state.LocalVersionId is {Length:>0} ver)
             {
                 var announce=new V2DevicePointer{VaultId=state.VaultId??"",InstallationId=state.InstallationId,
                     VersionId=ver,UpdatedUtc=DateTimeOffset.UtcNow,TopologyRevision=doc.Revision};

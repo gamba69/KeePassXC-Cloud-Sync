@@ -12,6 +12,54 @@ using KeyPassXCCloudSync;
 // which creates a second dispatch thread and may hang at Dispatch/Dispose.
 internal static class Program
 {
+    private sealed class RecordingNotifier : IDesktopNotifier
+    {
+        internal int Calls;
+        internal string Title="", Message="";
+        internal bool Fail;
+        public void Send(Window owner,string title,string message)
+        {
+            Calls++;Title=title;Message=message;
+            if(Fail)throw new InvalidOperationException("Synthetic notification failure");
+        }
+        public void Dispose(){}
+    }
+
+    private static void CheckBackgroundNotifications(Window owner)
+    {
+        var previous=UiLang.Selected;
+        using var notifier=new RecordingNotifier();
+        try
+        {
+            foreach(var (lang,running,enabled,disabled,restore) in new[]
+            {
+                ("ru","Приложение продолжает работу в фоновом режиме.","Синхронизация KDBX включена.","Синхронизация KDBX остаётся выключенной.","Откройте окно через значок в трее."),
+                ("uk","Застосунок продовжує працювати у фоновому режимі.","Синхронізацію KDBX увімкнено.","Синхронізація KDBX залишається вимкненою.","Відкрийте вікно через значок у системному треї."),
+                ("en","The application continues running in the background.","KDBX synchronization is enabled.","KDBX synchronization remains disabled.","Open the window using the system tray icon.")
+            })
+            {
+                UiLang.Use(lang);
+                var before=notifier.Calls;
+                BackgroundNotification.Send(notifier,owner,true,false);
+                Check("background enabled notification "+lang,notifier.Calls==before+1 &&
+                    notifier.Title=="KeyPassXC Cloud Sync" && notifier.Message==running+" "+enabled+" "+restore);
+                BackgroundNotification.Send(notifier,owner,false,false);
+                Check("background disabled notification "+lang,notifier.Calls==before+2 &&
+                    notifier.Message==running+" "+disabled+" "+restore);
+                BackgroundNotification.Send(notifier,owner,null,false);
+                Check("background unconfigured notification "+lang,notifier.Calls==before+3 &&
+                    notifier.Message==running+" "+restore);
+            }
+            var calls=notifier.Calls;
+            BackgroundNotification.Send(notifier,owner,true,true);
+            Check("exit or update shutdown suppresses background notification",notifier.Calls==calls);
+            notifier.Fail=true;
+            BackgroundNotification.Send(notifier,owner,true,false);
+            Check("background notification failure is isolated",notifier.Calls==calls+1);
+        }
+        finally{UiLang.Use(previous);}
+    }
+
     [STAThread]
     private static int Main()
     {
@@ -109,6 +157,7 @@ internal static class Program
             }
             Check("fresh install (no INI)",!File.Exists(path));
             shell=new ShellWindow(app,path);
+            CheckBackgroundNotifications(shell);
             // UI-structure tests need the logical tree, not a native/window-host
             // lifecycle. Showing and then closing a window without a running
             // dispatcher can leave the host with a nonzero process exit status

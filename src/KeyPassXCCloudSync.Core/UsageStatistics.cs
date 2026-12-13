@@ -254,6 +254,8 @@ internal static class UsageExchange
             .ToArray();
         var installationId=state.InstallationId;
         var updated=DateTimeOffset.UtcNow;
+        var eligible=cfg.Clouds.Where(c=>CloudErrorPolicy.MayAutoScan(state,c.Name,c.CloudId,null)).ToArray();
+        if(eligible.Length==0)return null;
 
         return async ct=>
         {
@@ -262,7 +264,7 @@ internal static class UsageExchange
             {
                 self.UpdatedUtc=updated;
                 SyncStorage.SaveJson(tempfile,self,UsageJson.Default.UsageSnapshot);
-                var results=await ParallelCloudRunner.RunAsync(cfg.Clouds,async (cloud,token)=>
+                var results=await ParallelCloudRunner.RunAsync(eligible,async (cloud,token)=>
                 {
                     var peers=new List<UsageSnapshot>();
                     var counts=new V2OperationTotals();

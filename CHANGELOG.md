@@ -4,6 +4,99 @@ All notable application and repository changes are recorded here, newest first.
 This is the only release-history document. All other documentation describes
 only the latest application behavior.
 
+## [9.2.3] - 2026-12-13
+
+### Added
+
+- Show a native desktop notification when the main window is minimized or
+  closed to the tray, using the same notification service as application updates.
+- Localize the background notice and distinguish enabled KDBX synchronization
+  from paused or not-yet-configured operation. Do not notify on silent startup,
+  duplicate hide events, explicit exit or update shutdown.
+- Keep the window accessible through the taskbar if tray setup failed.
+
+### Tests
+
+- Check localized background notification text, shutdown suppression and
+  failure isolation with a fake desktop notifier.
+
+## [9.2.2] - 2026-12-13
+
+### Fixed
+
+- Prepare manual conflict copies from the confirmed read-only inspection instead
+  of repeating every cloud request. Revalidate local state and the SHA-256 of
+  each saved branch; actual activation still requires two fresh inspections.
+- Reject newly added local history outside the confirmed review graph.
+- Use the application card palette for the diagnostic disclosure in both themes.
+
+## [9.2.1] - 2026-12-13
+
+### Fixed
+
+- Offer a local-only manual conflict review after a fully verified activation
+  with multiple distinct heads and unproven ancestry. Repeat the preflight,
+  verify each preserved KDBX against its recorded hash and register the conflict
+  without enabling synchronization or acknowledging remote writes.
+- Route the user to History / Merge. Refuse merge acceptance if the live local
+  KDBX changed after preparation; preserve all original conflict copies.
+- Keep detailed provider diagnostics in a collapsible section of the activation dialog.
+- Continue to block incomplete cloud checks, corrupt metadata and cycles.
+
+## [9.2.0] - 2026-12-13
+
+### Changed
+
+- Upgrade KeePassXC.CloudTransport to 1.1.0 and perform activation preflight in
+  explicit read scopes. Group root and device metadata, batch history JSON,
+  and refresh all relevant inventories before accepting an observation.
+- Reuse confirmed content only for strong S3/R2/WebDAV ETags during the same
+  two-pass activation. Read weakly identified Google/Proton objects again;
+  continue validating all version metadata including orphan records.
+- Allow a slow provider to exhaust its own budget before the overall deadline.
+  Recheck the approved subset, defer unverified providers briefly, and require
+  a real safety scan before publication to them. Suspend statistics during activation.
+- Report actual HTTP/CLI invocations, cache hits, content reuse, payload bytes
+  and elapsed time in preflight diagnostics. Classify CLI timeouts explicitly.
+
+### Tests
+
+- Cover strong versus weak content reuse, inventory changes, timeout budgets,
+  explicit recovery, and preservation of authentication and integrity failures.
+
+## [9.1.6] - 2026-12-13
+
+### Changed
+
+- Skip known authentication/configuration-paused replicas in both activation
+  preflights, treating them as unverified rather than safe. Preserve their
+  retry pause when toggling synchronization; explicit credential repair or
+  manual checks remain available.
+- Show each cloud's live verification stage and a clear partial-enable action.
+  Report named verified and unavailable replicas, working-file hash agreement
+  and active version sources when ancestry cannot be established.
+- Preserve both safety checks, snapshot comparison and the existing publication
+  and recovery rules.
+
+### Tests
+
+- Cover paused authentication/configuration, recovered credentials, safety and
+  unknown failures, offline and new replicas.
+
+## [9.1.5] - 2026-12-13
+
+### Fixed
+
+- Show cancellable activation progress while waiting for the engine and during
+  both read-only preflight checks. Keep the UI responsive, bound the semaphore
+  wait and request cancellation of an overlong verification without bypassing safety.
+- Run paused-mode statistics exchange through the existing background job, and
+  exclude suspended cloud polls from the next idle wakeup calculation.
+
+### Tests
+
+- Cover suspended, overdue, missing and long finite paused-poll deadlines.
+
 ## [9.1.4] - 2026-12-13
 
 ### Fixed

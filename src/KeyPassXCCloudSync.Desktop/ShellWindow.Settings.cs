@@ -27,6 +27,7 @@ internal sealed partial class ShellWindow : Window
             return;
         }
         _switchingSync=true;RefreshCurrentPage();
+        host.SetActivationInProgress(true);
         try
         {
             if(host.SyncEnabled)
@@ -42,7 +43,7 @@ internal sealed partial class ShellWindow : Window
                 try
                 {
                     SettingsStore.SetSyncEnabled(_configPath,false);
-                    host.ApplyConfig(AppOptions.Load(_configPath));
+                    host.ApplyConfig(AppOptions.Load(_configPath),resumeCredentialEdits:false);
                     _draft.SyncEnabled=false;
                 }
                 finally{host.Gate.Release();}
@@ -59,28 +60,58 @@ internal sealed partial class ShellWindow : Window
                         "Сначала сохраните изменённые пути KDBX и каталога данных.");
                     return;
                 }
-                _lastResult="Проверка облаков перед включением…";
-                await host.Gate.WaitAsync();
-                PreflightReport report;
-                try{report=await SyncPreflight.CheckAsync(saved,CancellationToken.None);}
-                finally{host.Gate.Release();}
-                if(report.Outcome==PreflightOutcome.Undetermined)
+                var existingReview=SyncStorage.LoadState(saved.StateFile);
+                if(existingReview.ActivationReviewPending &&
+                   await Task.Run(()=>ActivationConflictPlan.LocalUnchanged(saved,existingReview)))
                 {
-                    await MessageDialog.Info(this,"Включение запрещено: проверка неполная",report.Detail);
+                    UpdateStatus(existingReview);NavigateTo(5);
+                    await MessageDialog.Info(this,"Требуется согласование версий",
+                        "Подготовьте рабочие копии в разделе «История», выполните Merge в KeePassXC и подтвердите результат. Затем снова нажмите «Включить».");
                     return;
                 }
-                var conflict=report.Outcome==PreflightOutcome.Conflict;
-                var partial=report.UnavailableClouds>0;
-                var heading=conflict?"КОНФЛИКТ БУДЕТ — подтвердите запуск":
-                    partial?"ЧАСТИЧНАЯ СИНХРОНИЗАЦИЯ — подтвердите запуск":
-                    "КОНФЛИКТА НЕ ОБНАРУЖЕНО — подтвердите запуск";
-                var details=report.Detail+"\n\n"+
-                    (conflict?UiLang.T("ВНИМАНИЕ: конфликтующие версии будут сохранены отдельно; автоматического объединения и перезаписи не будет.\n\n"):"")+
-                    UiLang.T("Включить синхронизацию на этом компьютере?");
-                if(!await MessageDialog.AskAction(this,heading,details,
-                    "Включить синхронизацию",danger:conflict || partial))return;
-                await host.Gate.WaitAsync();
-                try
+                _lastResult="Проверка облаков перед включением…";
+                var activationCache=new PreflightContentCache();
+                var report=await RunActivationCheckAsync(host,"Проверка облаков перед включением…",saved.Clouds,
+                    async (ct,progress)=>
+                    {
+                        var first=await Task.Run(()=>SyncPreflight.CheckAsync(saved,ct,progress,activationCache),ct);
+                        ct.ThrowIfCancellationRequested();
+                        return first;
+                    });
+                var review=report.Review is not null;
+                if(review)
+                {
+                    var description=UiLang.T("Не удалось подтвердить единое продолжение истории версий. Автоматическая перезапись запрещена.")+"\n\n"+
+                        UiLang.T("Проверено облаков")+": "+report.VerifiedClouds+" / "+saved.Clouds.Count+"\n"+
+                        UiLang.T("Версий для согласования")+": "+report.Review!.Branches.Length+"\n\n"+
+                        UiLang.T("Сохранить проверенные версии отдельно и открыть раздел Merge? Синхронизация останется выключенной.");
+                    if(!await MessageDialog.AskAction(this,"Требуется согласование версий",description,
+                        "Разрешить конфликт",diagnostics:report.Detail))return;
+                }
+                else
+                {
+                    if(report.Outcome==PreflightOutcome.Undetermined || existingReview.ActivationReviewPending)
+                    {
+                        await MessageDialog.Info(this,"Включение запрещено: проверка неполная",
+                            (report.Summary??UiLang.T("Не удалось безопасно подготовить версии для согласования."))+"\n\n"+
+                            UiLang.T("Проверьте доступ к указанным облакам и повторите включение. Если проблема в истории версий, сохраните все копии KDBX и журнал диагностики; не удаляйте историю и не перезаписывайте базы."),diagnostics:report.Detail);
+                        return;
+                    }
+                    var conflict=report.Outcome==PreflightOutcome.Conflict;
+                    var partial=report.UnavailableClouds>0;
+                    var heading=conflict?"КОНФЛИКТ БУДЕТ — подтвердите запуск":
+                        partial?"Синхронизацию можно включить частично":
+                        "КОНФЛИКТА НЕ ОБНАРУЖЕНО — подтвердите запуск";
+                    var details=(report.Summary??report.Detail)+"\n\n"+
+                        (conflict?UiLang.T("ВНИМАНИЕ: конфликтующие версии будут сохранены отдельно; автоматического объединения и перезаписи не будет.\n\n"):"")+
+                        (partial?UiLang.T("Недоступные облака не будут считаться проверенными. Восстановите доступ и запустите проверку подключения; до успешной проверки безопасности данные в них не будут перезаписаны.")+"\n\n":"")+
+                        UiLang.T("Включить синхронизацию на этом компьютере?");
+                    if(!await MessageDialog.AskAction(this,heading,details,
+                        partial?"Включить частично":"Включить синхронизацию",danger:conflict || partial,diagnostics:report.Detail))return;
+                }
+                var excluded=(report.UnavailableCloudIds??Array.Empty<string>()).ToHashSet(StringComparer.Ordinal);
+                await RunActivationCheckAsync(host,review?"Подготовка конфликтных копий…":"Повторная проверка перед включением…",
+                    review?Array.Empty<CloudOptions>():saved.Clouds,async (ct,progress)=>
                 {
                     var current=AppOptions.Load(_configPath);
                     if(current.SyncEnabled)throw new SyncSafetyException("Переключатель изменён в другом процессе.");
@@ -89,25 +120,161 @@ internal sealed partial class ShellWindow : Window
                        saved.Clouds.Count!=current.Clouds.Count ||
                        saved.Clouds.Where((cloud,index)=>cloud!=current.Clouds[index]).Any())
                         throw new SyncSafetyException("Настройки облаков изменились во время подтверждения. Повторите проверку.");
-                    var finalReport=await SyncPreflight.CheckAsync(current,CancellationToken.None);
+                    if(review)
+                    {
+                        // Preparing a local conflict is not permission to synchronize.
+                        // Revalidate the local state and each preserved branch by hash.
+                        // A future Enable still performs two fresh inspections.
+                        var plan=report.Review??throw new SyncSafetyException("Conflict review is no longer available.");
+                        await Task.Run(()=>plan.PrepareAsync(current,ct),ct);
+                        return report;
+                    }
+                    var finalReport=await Task.Run(()=>SyncPreflight.CheckAsync(current,ct,progress,activationCache,excluded),ct);
+                    ct.ThrowIfCancellationRequested();
                     if(finalReport.Outcome!=report.Outcome ||
                        finalReport.VerifiedClouds!=report.VerifiedClouds ||
                        finalReport.UnavailableClouds!=report.UnavailableClouds ||
                        finalReport.Snapshot!=report.Snapshot)
                         throw new SyncSafetyException(UiLang.T("Состояние KDBX или облаков изменилось после первого анализа. Включение отменено — повторите проверку и подтверждение.\n\n")+finalReport.Detail);
+                    ct.ThrowIfCancellationRequested();
+                    if(SyncStorage.LoadState(current.StateFile).ActivationReviewPending)
+                        throw new SyncSafetyException("Complete the pending manual merge before enabling synchronization.");
+                    // Only after the confirmed second check; the deferral is local
+                    // scheduling state and does not acknowledge any remote content.
+                    if(excluded.Count>0)
+                    {
+                        var activationState=SyncStorage.LoadState(current.StateFile);
+                        CloudErrorPolicy.DeferUnverifiedActivation(activationState,current.Clouds,excluded,DateTimeOffset.UtcNow);
+                        SyncStorage.SaveState(current.StateFile,activationState);
+                    }
                     SettingsStore.SetSyncEnabled(_configPath,true);
-                    host.ApplyConfig(AppOptions.Load(_configPath));
+                    host.ApplyConfig(AppOptions.Load(_configPath),resumeCredentialEdits:false);
                     _draft.SyncEnabled=true;
                     _lastResult=UiLang.T(report.UnavailableClouds>0
                         ?"Синхронизация включена частично. Недоступные облака будут проверяться повторно."
                         :"Синхронизация включена после двух успешных сверок.");
+                    return finalReport;
+                });
+                if(review)
+                {
+                    _lastResult="Требуется согласование версий";
+                    UpdateStatus(SyncStorage.LoadState(saved.StateFile));NavigateTo(5);
+                    await MessageDialog.Info(this,"Требуется согласование версий",
+                        "Подготовьте рабочие копии в разделе «История», выполните Merge в KeePassXC и подтвердите результат. Затем снова нажмите «Включить».");
                 }
-                finally{host.Gate.Release();}
             }
             _app.UpdateTray(_state);
         }
+        catch(OperationCanceledException){_lastResult="Включение отменено.";}
+        catch(ActivationCheckTimeoutException e)
+        {
+            _lastResult=e.Message;
+            await MessageDialog.Info(this,"Изменение синхронизации не выполнено",e.Message);
+        }
         catch(Exception e){await MessageDialog.Info(this,"Изменение синхронизации не выполнено",UiErrorDisplay.Present(e));}
-        finally{_switchingSync=false;RefreshCurrentPage();}
+        finally{host.SetActivationInProgress(false);_switchingSync=false;RefreshCurrentPage();}
+    }
+
+    private sealed class ActivationCheckTimeoutException(string message):TimeoutException(message){}
+
+    // Keep the gate until the read-only work really stops. Cancellation must
+    // never detach a live check or allow a late result to enable synchronization.
+    private async Task<PreflightReport> RunActivationCheckAsync(EngineHost host,string heading,
+        IReadOnlyList<CloudOptions> clouds,
+        Func<CancellationToken,IProgress<(string CloudId,string Stage)>,Task<PreflightReport>> action)
+    {
+        using var cancel=new CancellationTokenSource();
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(cancel.Token);
+        var stage=UiKit.Text("Ожидание завершения фоновых операций…",13);
+        var elapsed=UiKit.Text("00:00",12);
+        var clock=Stopwatch.StartNew();
+        var finished=false;
+        var acquired=false;
+        var dialog=new Window
+        {
+            Title=UiLang.T(heading),Width=460,MinWidth=390,SizeToContent=SizeToContent.Height,
+            CanResize=false,CanMinimize=false,ShowInTaskbar=false,
+            WindowStartupLocation=WindowStartupLocation.CenterOwner,
+            Background=UiKit.DialogBackground
+        };
+        AppWindowIcons.Attach(dialog);
+        void RequestCancel()
+        {
+            if(finished)return;
+            cancel.Cancel();
+            stage.Text=UiLang.T("Отмена проверки…");
+        }
+        var button=UiKit.Button("Отмена",RequestCancel,icon:"cancel");
+        button.HorizontalAlignment=HorizontalAlignment.Right;
+        var content=UiKit.Stack(12);
+        content.Children.Add(UiKit.Text(heading,15,true));
+        content.Children.Add(stage);
+        content.Children.Add(new ProgressBar{IsIndeterminate=true,Height=8});
+        var cloudRows=UiKit.Stack(6);
+        var cloudStages=new Dictionary<string,TextBlock>(StringComparer.Ordinal);
+        foreach(var cloud in clouds)
+        {
+            var row=new Grid{ColumnDefinitions=new ColumnDefinitions("*,Auto"),ColumnSpacing=8};
+            var name=UiKit.Text(cloud.Name,12,true);
+            name.Text=cloud.Name;
+            var status=UiKit.Text("Ожидает проверки",12);
+            cloudStages[cloud.CloudId]=status;
+            row.Children.Add(name);
+            Grid.SetColumn(status,1);row.Children.Add(status);
+            cloudRows.Children.Add(row);
+        }
+        if(clouds.Count>0)
+            content.Children.Add(new ScrollViewer{Content=cloudRows,MaxHeight=220,
+                VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
+        var progress=new Progress<(string CloudId,string Stage)>(update=>
+        {
+            if(!finished && cloudStages.TryGetValue(update.CloudId,out var status))
+                status.Text=UiLang.T(update.Stage);
+        });
+        content.Children.Add(elapsed);
+        content.Children.Add(button);
+        dialog.Content=new Border{Padding=new Thickness(18),Child=content};
+        dialog.Closing+=(_,e)=>{if(!finished){e.Cancel=true;RequestCancel();}};
+        dialog.KeyDown+=(_,e)=>{if(e.Key==Avalonia.Input.Key.Escape){e.Handled=true;RequestCancel();}};
+        var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(250)};
+        timer.Tick+=(_,_)=>
+        {
+            elapsed.Text=FormatDuration(clock.Elapsed);
+            if(deadline.IsCancellationRequested)
+            {
+                button.IsEnabled=false;
+                stage.Text=UiLang.T(cancel.IsCancellationRequested?"Отмена проверки…":"Истёк лимит ожидания; завершаю проверку…");
+            }
+        };
+        var closed=dialog.ShowDialog(this);
+        timer.Start();
+        try
+        {
+            await Task.Yield();
+            deadline.CancelAfter(TimeSpan.FromSeconds(30));
+            await host.WaitForActivationStatisticsAsync(deadline.Token);
+            await host.Gate.WaitAsync(deadline.Token);
+            acquired=true;
+            deadline.Token.ThrowIfCancellationRequested();
+            deadline.CancelAfter(TimeSpan.FromMinutes(2));
+            stage.Text=UiLang.T(heading=="Подготовка конфликтных копий…"?"Сохраняю проверенные конфликтные копии…":"Проверяю KDBX и историю версий в облаках…");
+            var report=await action(deadline.Token,progress);
+            return report;
+        }
+        catch(OperationCanceledException) when(!cancel.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            throw new ActivationCheckTimeoutException(UiLang.T(acquired
+                ?"Проверка не завершилась за 2 минуты. Синхронизация не включена."
+                :"Фоновые операции не завершились за 30 секунд. Синхронизация не включена."));
+        }
+        finally
+        {
+            if(acquired)host.Gate.Release();
+            timer.Stop();
+            finished=true;
+            dialog.Close();
+            await closed;
+        }
     }
 
     private Control BuildSettings()

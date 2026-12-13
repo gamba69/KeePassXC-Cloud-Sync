@@ -462,7 +462,7 @@ public sealed class V2Engine(AppOptions settings,SyncLog log,Action<string>? onA
         {
             state.LocalVersionId=pending.NewVersion.VersionId;
             state.LocalSha256=current;
-            if(pending.Kind=="merge") {state.Conflict=false;state.ConflictVersionIds=[];}
+            if(pending.Kind=="merge") {state.Conflict=false;state.ConflictVersionIds=[];state.ActivationReviewPending=false;}
             Stamp(state,settings.LocalFile);
             SyncStorage.SaveState(settings.StateFile,state);
             File.Delete(PendingFile);
@@ -586,6 +586,12 @@ public sealed class V2Engine(AppOptions settings,SyncLog log,Action<string>? onA
         }
         ReadLocalVersions(state.VaultId);
         RecoverInstall(state);
+        if(state.ActivationReviewPending)
+        {
+            state.Result="CONFLICT";
+            SyncStorage.SaveState(settings.StateFile,state);
+            return;
+        }
         var active=new List<Replica>();
         // Every provider has its own schedule. A changed local KDBX bypasses
         // every remote poll interval: all replicas are checked before publishing.
@@ -595,7 +601,8 @@ public sealed class V2Engine(AppOptions settings,SyncLog log,Action<string>? onA
             state.LocalFileLength!=new FileInfo(settings.LocalFile).Length);
         bool fullScan=forceAll || localDirty || state.VaultId is null ||
             state.Result is "NeverRun" or "CONFLICT" or "TOPOLOGY_CHANGED" ||
-            state.Clouds.Values.Any(s=>s.RecoveryPending && !s.RetryPaused);
+            settings.Clouds.Any(c=>state.Clouds.TryGetValue(c.Name,out var s) && s.RecoveryPending &&
+                CloudErrorPolicy.MayAutoScan(state,c.Name,c.CloudId,forceCloudIds));
         var previousVersions=_versions.Count;
         var commonFirstVaultId=Guid.NewGuid().ToString("N");
         var scanned=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1158,6 +1165,8 @@ public sealed class V2Engine(AppOptions settings,SyncLog log,Action<string>? onA
                     "Selected KDBX is unchanged from an original conflict version. "+
                     "To keep this version and discard independent changes, use the explicit choice in Confirm Merge.");
             var state=SyncStorage.LoadState(settings.StateFile);
+            if(state.ActivationReviewPending && (settings.SyncEnabled || !ActivationConflictPlan.LocalUnchanged(settings,state)))
+                throw new SyncSafetyException("Локальная KDBX изменилась после подготовки конфликта. Остановите синхронизацию и повторите включение для новой проверки.");
             var parents=state.ConflictVersionIds.ToArray();
             // Both original parents are retained even when the user explicitly
             // chooses one branch, so the other branch remains recoverable.
@@ -1165,10 +1174,12 @@ public sealed class V2Engine(AppOptions settings,SyncLog log,Action<string>? onA
             var intent=new LocalInstallIntent {SchemaVersion=2,Kind="merge",
                 VaultId=state.VaultId!,InstallationId=state.InstallationId,
                 OldVersionId=state.LocalVersionId,OldSha256=state.LocalSha256,NewVersion=merged};
+            if(state.ActivationReviewPending && !ActivationConflictPlan.LocalUnchanged(settings,state))
+                throw new SyncSafetyException("Локальная KDBX изменилась после подготовки конфликта. Остановите синхронизацию и повторите включение для новой проверки.");
             SyncStorage.SaveJsonAtomic(PendingFile,intent,SyncJson.Default.LocalInstallIntent);
             AtomicCopy(snapshot,settings.LocalFile);
             state.LocalVersionId=merged.VersionId;state.LocalSha256=merged.Sha256;
-            state.Conflict=false;state.ConflictVersionIds=[];
+            state.Conflict=false;state.ConflictVersionIds=[];state.ActivationReviewPending=false;
             Stamp(state,settings.LocalFile);
             SyncStorage.SaveState(settings.StateFile,state);
             File.Delete(PendingFile);

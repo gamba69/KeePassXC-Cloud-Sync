@@ -50,6 +50,16 @@ internal static class Program
         Check(CloudScanSchedule.IsDue("proton",now.AddHours(1),now,true,forced),
             "safety recheck can override all provider deadlines");
 
+        Check(CloudScanSchedule.PausedPollWaitSeconds(DateTimeOffset.MaxValue,now)==86400,
+            "suspended cloud deadline does not create a one-second idle loop");
+        Check(CloudScanSchedule.PausedPollWaitSeconds(now.AddDays(50000),now)==86400,
+            "long finite idle deadline is clamped before integer conversion");
+        Check(CloudScanSchedule.PausedPollWaitSeconds(now.AddSeconds(45),now)==45,
+            "healthy idle poll keeps its finite deadline");
+        Check(CloudScanSchedule.PausedPollWaitSeconds(null,now)==1 &&
+            CloudScanSchedule.PausedPollWaitSeconds(now.AddSeconds(-5),now)==1,
+            "missing or overdue idle poll is due immediately");
+
         // Independent long-lived cloud clocks: a slow provider cannot delay
         // another provider's scheduled scan or an explicit manual request.
         var schedulerDue=new System.Collections.Concurrent.ConcurrentDictionary<string,DateTimeOffset>();

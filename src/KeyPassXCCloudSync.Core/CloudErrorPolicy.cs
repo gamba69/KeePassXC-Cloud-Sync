@@ -127,7 +127,31 @@ internal static class CloudErrorPolicy
         IReadOnlySet<string>? requested)
     {
         if(requested?.Contains(cloudId)==true)return true;
-        return !state.Clouds.TryGetValue(cloudName,out var status) || !status.RetryPaused;
+        return !state.Clouds.TryGetValue(cloudName,out var status) ||
+            (!status.RetryPaused && (status.ActivationDeferredUntilUtc is null ||
+                status.ActivationDeferredUntilUtc<=DateTimeOffset.UtcNow));
+    }
+
+    // A user-confirmed partial activation may postpone only unverified replicas.
+    // The ordinary engine must still scan them before publishing any content.
+    internal static void DeferUnverifiedActivation(AppState state,IReadOnlyList<CloudOptions> clouds,
+        IReadOnlySet<string> excluded,DateTimeOffset now)
+    {
+        foreach(var cloud in clouds.Where(c=>excluded.Contains(c.CloudId)))
+        {
+            if(!state.Clouds.TryGetValue(cloud.Name,out var status))
+                state.Clouds[cloud.Name]=status=new ReplicaStatus();
+            if(status.ProblemCode is "SAFETY" or "UNKNOWN")
+                throw new SyncSafetyException("Cannot defer a cloud with a known safety failure: "+cloud.Name);
+            if(status.RetryPaused)continue;
+            status.State="OFFLINE";
+            status.ProblemCode="TEMPORARY";
+            status.Error="Activation preflight did not verify this replica";
+            status.SuggestedAction=null;
+            status.RecoveryPending=true;
+            status.ActivationDeferredUntilUtc=now.AddMinutes(2);
+            state.NextCloudPollUtc[cloud.CloudId]=status.ActivationDeferredUntilUtc.Value;
+        }
     }
 
     internal static TimeSpan Backoff(int attempts,int retrySeconds,CloudFailureKind kind)
@@ -156,6 +180,7 @@ internal static class CloudErrorPolicy
         status.ConsecutiveFailures=status.ConsecutiveFailures>=1024?1024:
             Math.Max(0,status.ConsecutiveFailures)+1;
         status.RetryPaused=classified.WaitsForUser;
+        status.ActivationDeferredUntilUtc=null;
         state.NextCloudPollUtc[cloud.CloudId]=status.RetryPaused
             ?DateTimeOffset.MaxValue:now+Backoff(status.ConsecutiveFailures,retrySeconds,classified.Kind);
         return classified.BlocksPublication;
@@ -171,6 +196,7 @@ internal static class CloudErrorPolicy
         status.FailureSinceUtc??=now;
         status.LastCheckedUtc=now;
         status.RetryPaused=true;
+        status.ActivationDeferredUntilUtc=null;
         state.NextCloudPollUtc[cloud.CloudId]=DateTimeOffset.MaxValue;
     }
 
@@ -183,6 +209,7 @@ internal static class CloudErrorPolicy
         status.ConsecutiveFailures=0;
         status.RetryPaused=false;
         status.RecoveryPending=false;
+        status.ActivationDeferredUntilUtc=null;
     }
 
     // Saving repaired OS-backed credentials does not automatically unpause an

@@ -880,8 +880,11 @@ internal sealed partial class ShellWindow : Window
                     acceptedOriginalVersionId:matchesOriginal);}
             finally{host.Gate.Release();}
             host.Wake();
+            UpdateStatus(SyncStorage.LoadState(host.Current.StateFile));
             if(_page is 0 or 5)RefreshCurrentPage();
-            await MessageDialog.Info(this,"Merge подтверждён","Сохранённая версия будет опубликована после проверки облаков.");
+            await MessageDialog.Info(this,"Merge подтверждён",host.SyncEnabled
+                ?"Сохранённая версия будет опубликована после проверки облаков."
+                :"Merge сохранён. Для начала синхронизации снова нажмите «Включить» на главной странице.");
         }
         catch(Exception e){await MessageDialog.Info(this,"Ошибка Merge",UiErrorDisplay.Present(e));}
     }

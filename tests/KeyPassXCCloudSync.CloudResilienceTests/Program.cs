@@ -138,6 +138,160 @@ Verify("unclassified startup failures fail closed",
 Verify("local access failures are configuration not global safety",
     Failure("S3",new UnauthorizedAccessException()).Kind==CloudFailureKind.Configuration);
 
+// A paused retry is not evidence of a verified replica. Only an existing
+// authorization/configuration pause can avoid network I/O during activation.
+Verify("preflight skips paused authorization",
+    PreflightAvailability.ShouldSkipPaused(new ReplicaStatus{State="AUTH_ERROR",RetryPaused=true,ProblemCode="AUTH_REQUIRED"}));
+Verify("preflight skips missing credentials",
+    PreflightAvailability.ShouldSkipPaused(new ReplicaStatus{State="NEEDS_AUTH",RetryPaused=true,ProblemCode="AUTH_REQUIRED"}));
+Verify("preflight skips paused configuration failure",
+    PreflightAvailability.ShouldSkipPaused(new ReplicaStatus{State="ERROR",RetryPaused=true,ProblemCode="CONFIGURATION"}));
+Verify("preflight rechecks recovered authorization",
+    !PreflightAvailability.ShouldSkipPaused(new ReplicaStatus{State="UNKNOWN",RetryPaused=false,RecoveryPending=true}));
+Verify("preflight does not hide a safety or unknown failure",
+    !PreflightAvailability.ShouldSkipPaused(new ReplicaStatus{State="ERROR",RetryPaused=true,ProblemCode="SAFETY"}) &&
+    !PreflightAvailability.ShouldSkipPaused(new ReplicaStatus{State="ERROR",RetryPaused=true,ProblemCode="UNKNOWN"}));
+Verify("preflight checks ordinary offline and new replicas",
+    !PreflightAvailability.ShouldSkipPaused(new ReplicaStatus{State="OFFLINE",RetryPaused=false}) &&
+    !PreflightAvailability.ShouldSkipPaused(null));
+
+// Content reuse is scoped to a single activation and requires a strong ETag.
+var activationCache=new PreflightContentCache();
+var strongObject=new PreflightObject("versions/a.json",DateTimeOffset.UtcNow,4,"\"v1\"",true);
+var weakObject=strongObject with {Strong=false};
+activationCache.SaveJson("a",strongObject,[1,2,3,4]);
+Verify("activation cache reuses only matching strong content revision",
+    activationCache.TryJson("a",strongObject,out var cachedJson) && cachedJson!.SequenceEqual(new byte[]{1,2,3,4}) &&
+    !activationCache.TryJson("a",weakObject,out _) &&
+    !activationCache.TryJson("b",strongObject,out _) &&
+    !activationCache.TryJson("a",strongObject with {Revision="\"v2\""},out _));
+activationCache.SaveHash("a",weakObject,"untrusted");
+Verify("weak validator cannot cache KDBX hash",!activationCache.TryHash("a",weakObject,out _));
+Verify("fresh inventory detects changed, missing and added metadata",
+    PreflightReadSession.SameInventory([strongObject],[strongObject]) &&
+    !PreflightReadSession.SameInventory([strongObject],[strongObject with {Revision="\"v2\""}]) &&
+    !PreflightReadSession.SameInventory([strongObject],[]) &&
+    !PreflightReadSession.SameInventory([],[strongObject]));
+var slowCloud=TestCloud("ProtonDrive","Deferred");
+var deferState=new AppState();
+var excludedIds=new HashSet<string>(StringComparer.Ordinal){slowCloud.CloudId};
+var deferNow=DateTimeOffset.UtcNow;
+CloudErrorPolicy.DeferUnverifiedActivation(deferState,[slowCloud],excludedIds,deferNow);
+Verify("deferred activation does not acknowledge content and allows explicit retry",
+    deferState.Clouds[slowCloud.Name] is {RecoveryPending:true,RetryPaused:false,CurrentVersionId:null} &&
+    !CloudErrorPolicy.MayAutoScan(deferState,slowCloud.Name,slowCloud.CloudId,null) &&
+    CloudErrorPolicy.MayAutoScan(deferState,slowCloud.Name,slowCloud.CloudId,excludedIds));
+CloudErrorPolicy.ResumeAfterLogin(deferState,slowCloud.Name,slowCloud.CloudId,deferNow);
+Verify("credential repair releases activation deferral and requires recovery scan",
+    deferState.Clouds[slowCloud.Name] is {ActivationDeferredUntilUtc:null,RecoveryPending:true} &&
+    CloudErrorPolicy.MayAutoScan(deferState,slowCloud.Name,slowCloud.CloudId,null));
+var pausedCloud=TestCloud("WebDAV","PausedActivation");
+var pausedStatus=new ReplicaStatus{State="AUTH_ERROR",RetryPaused=true,ProblemCode="AUTH_REQUIRED"};
+deferState.Clouds[pausedCloud.Name]=pausedStatus;
+CloudErrorPolicy.DeferUnverifiedActivation(deferState,[pausedCloud],
+    new HashSet<string>(StringComparer.Ordinal){pausedCloud.CloudId},deferNow);
+Verify("partial activation preserves authorization pause",pausedStatus is {RetryPaused:true,ActivationDeferredUntilUtc:null});
+Verify("per-cloud activation budget leaves time for overall completion",
+    PreflightAvailability.CloudBudget(slowCloud)<=TimeSpan.FromSeconds(90));
+var unsafeDeferral=false;
+deferState.Clouds[slowCloud.Name].ProblemCode="SAFETY";
+try{CloudErrorPolicy.DeferUnverifiedActivation(deferState,[slowCloud],excludedIds,deferNow);}
+catch(SyncSafetyException){unsafeDeferral=true;}
+Verify("known integrity failure cannot be deferred",unsafeDeferral);
+
+// Manual review is not a safe automatic activation. Require actual distinct
+// preserved heads, a local head, all providers verified and an acyclic graph.
+var reviewRemote=Guid.NewGuid().ToString("N");
+var reviewMissing=Guid.NewGuid().ToString("N");
+var reviewLocal=ActivationConflictPlan.PendingLocalId;
+var reviewNodes=new Dictionary<string,SyncPreflight.Node>(StringComparer.Ordinal)
+{
+    [reviewRemote]=new([reviewMissing],new string('a',64)),
+    [reviewLocal]=new([],new string('b',64))
+};
+string[] reviewHeads=[reviewRemote,reviewLocal];
+Verify("unproven local and cloud ancestry remains blocked for automatic activation",
+    SyncPreflight.ClassifyCandidates(reviewHeads,reviewNodes)==PreflightOutcome.Undetermined);
+Verify("verified uncertain branches can be prepared for manual review",
+    ActivationConflictPlan.CanPrepare(reviewHeads,reviewLocal,reviewNodes,0,false) &&
+    SyncPreflight.ValidReviewGraph(reviewHeads,reviewNodes));
+Verify("manual review refuses incomplete cloud checks",
+    !ActivationConflictPlan.CanPrepare(reviewHeads,reviewLocal,reviewNodes,1,false));
+Verify("manual review refuses unregistered external branches",
+    !ActivationConflictPlan.CanPrepare([reviewLocal,"external:x"],reviewLocal,reviewNodes,0,false));
+Verify("manual review refuses known cycles",
+    !ActivationConflictPlan.CanPrepare(reviewHeads,reviewLocal,reviewNodes,0,true) &&
+    !SyncPreflight.ValidReviewGraph(reviewHeads,new Dictionary<string,SyncPreflight.Node>(StringComparer.Ordinal)
+        {[reviewRemote]=new([reviewLocal],new string('a',64)),[reviewLocal]=new([reviewRemote],new string('b',64))}));
+Verify("manual review rejects a graph with an unrepresented head",
+    !SyncPreflight.ValidReviewGraph(reviewHeads,new Dictionary<string,SyncPreflight.Node>(reviewNodes,StringComparer.Ordinal)
+        {[Guid.NewGuid().ToString("N")]=new([],new string('c',64))}));
+
+var reviewTestRoot=Path.Combine(Path.GetTempPath(),"kps-activation-review-"+Guid.NewGuid().ToString("N"));
+try
+{
+    Directory.CreateDirectory(reviewTestRoot);
+    var cfgReview=new AppOptions
+    {
+        ConfigPath=Path.Combine(reviewTestRoot,"test.ini"),LocalFile=Path.Combine(reviewTestRoot,"local.kdbx"),
+        StateFile=Path.Combine(reviewTestRoot,"state.json"),DataDirectory=reviewTestRoot,Clouds=[],
+        TrayEnabled=false,SyncEnabled=false,PollSeconds=60,StatsPublishMinutes=60,DebounceMs=0,StableMs=0,
+        RetrySeconds=60,NotifyAfterMinutes=5,BackupCopies=10,BackupDays=30,BackupOnStartup=false,
+        StartupBackupKeep=3,LogLevel="Info",LogSizeMB=1,LogFiles=1
+    };
+    V2TestFixtures.FileBytes(cfgReview.LocalFile,"local pending changes");
+    var localBeforeReview=Hashes.Sha256(cfgReview.LocalFile);
+    var reviewState=new AppState{VaultId=Guid.NewGuid().ToString("N"),LocalVersionId=Guid.NewGuid().ToString("N")};
+    SyncStorage.SaveState(cfgReview.StateFile,reviewState);
+    var cloudBackup=Path.Combine(reviewTestRoot,"backup",reviewRemote+".kdbx");
+    V2TestFixtures.FileBytes(cloudBackup,"remote verified changes");
+    var reviewVersion=new VersionInfo{VersionId=reviewRemote,VaultId=reviewState.VaultId!,
+        Sha256=Hashes.Sha256(cloudBackup),Size=new FileInfo(cloudBackup).Length,
+        Parents=[reviewMissing],BackupName=reviewRemote+".kdbx",InstallationId=reviewState.InstallationId,
+        Source="local",CreatedUtc=DateTimeOffset.UtcNow};
+    var reviewPlan=new ActivationConflictPlan(reviewState.VaultId!,reviewState.LocalVersionId,reviewLocal,
+        localBeforeReview,[reviewVersion],[new(reviewLocal,localBeforeReview,[]),new(reviewRemote,reviewVersion.Sha256,[])]);
+    var extraHistory=Path.Combine(reviewTestRoot,"history",Guid.NewGuid().ToString("N")+".json");
+    SyncStorage.SaveJsonAtomic(extraHistory,reviewVersion,SyncJson.Default.VersionInfo);
+    bool changedHistoryBlocked=false;
+    try{await reviewPlan.PrepareAsync(cfgReview,CancellationToken.None);}
+    catch(SyncSafetyException){changedHistoryBlocked=true;}
+    Verify("review snapshot refuses newly added local history without enabling sync",
+        changedHistoryBlocked && !SyncStorage.LoadState(cfgReview.StateFile).ActivationReviewPending &&
+        Hashes.Sha256(cfgReview.LocalFile)==localBeforeReview);
+    File.Delete(extraHistory);
+    await reviewPlan.PrepareAsync(cfgReview,CancellationToken.None);
+    var stagedReview=SyncStorage.LoadState(cfgReview.StateFile);
+    Verify("manual review preserves both originals without replacing local working KDBX",
+        stagedReview.ActivationReviewPending && stagedReview.Conflict && stagedReview.ConflictVersionIds.Length==2 &&
+        Hashes.Sha256(cfgReview.LocalFile)==localBeforeReview &&
+        ActiveConflictFiles.Read(reviewTestRoot,stagedReview).All(x=>x.Ready));
+    var originalLocalId=stagedReview.LocalVersionId!;
+    var originalLocal=Path.Combine(reviewTestRoot,"conflicts",originalLocalId+".kdbx");
+    Verify("manual review registers exact original bytes",Hashes.Sha256(originalLocal)==localBeforeReview &&
+        Hashes.Sha256(Path.Combine(reviewTestRoot,"conflicts",reviewRemote+".kdbx"))==reviewVersion.Sha256);
+    var mergedCandidate=Path.Combine(reviewTestRoot,"merged.kdbx");
+    V2TestFixtures.FileBytes(mergedCandidate,"manually merged result");
+    V2TestFixtures.FileBytes(cfgReview.LocalFile,"new local edit during manual review");
+    var laterEdit=Hashes.Sha256(cfgReview.LocalFile);
+    bool blockedReview=false;
+    try{await new V2Engine(cfgReview,new SyncLog(cfgReview)).AcceptMergeAsync(mergedCandidate,true,CancellationToken.None);}
+    catch(SyncSafetyException){blockedReview=true;}
+    Verify("new local edits cannot be overwritten by a stale review",
+        blockedReview && Hashes.Sha256(cfgReview.LocalFile)==laterEdit &&
+        SyncStorage.LoadState(cfgReview.StateFile).ActivationReviewPending);
+    File.Copy(originalLocal,cfgReview.LocalFile,true);
+    await new V2Engine(cfgReview,new SyncLog(cfgReview)).AcceptMergeAsync(mergedCandidate,true,CancellationToken.None);
+    var mergedReview=SyncStorage.LoadState(cfgReview.StateFile);
+    var mergedMetadata=JsonSerializer.Deserialize(File.ReadAllText(Path.Combine(reviewTestRoot,"history",
+        mergedReview.LocalVersionId+".json")),SyncJson.Default.VersionInfo)!;
+    Verify("confirmed merge clears review but retains both parent versions",
+        !mergedReview.ActivationReviewPending && !mergedReview.Conflict &&
+        mergedMetadata.Parents.Contains(originalLocalId) && mergedMetadata.Parents.Contains(reviewRemote) &&
+        Hashes.Sha256(cfgReview.LocalFile)==Hashes.Sha256(mergedCandidate) && File.Exists(originalLocal));
+}
+finally{Directory.Delete(reviewTestRoot,true);}
+
 // A reverse walk through a deliberately pruned ancestor must not veto
 // a positively proven current head. These synthetic graphs exercise the
 // same classifier used by the read-only preflight, without real vaults.
