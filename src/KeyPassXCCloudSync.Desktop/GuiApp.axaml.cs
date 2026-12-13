@@ -113,6 +113,12 @@ public sealed partial class GuiApp : Application
                 }
             };
             Engine=new EngineHost(ConfigPath);
+            Engine.UsbBackupNotification+=(title,detail)=>Dispatcher.UIThread.Post(()=>
+            {
+                if(Shell is not { } shell || _allowExit || _updateExitPending)return;
+                try{Notifications.Send(shell,UiLang.T(title),detail);}
+                catch(Exception){/* Notification failure must not affect backups. */}
+            });
             Engine.ErrorReported+=(title,detail)=>Dispatcher.UIThread.Post(()=>Shell?.ShowProblem(title,detail));
             Engine.SharedConfigurationReloaded+=()=>Dispatcher.UIThread.Post(()=>
             {

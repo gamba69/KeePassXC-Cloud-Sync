@@ -20,6 +20,7 @@ internal sealed class CloudDraft
 }
 internal sealed class SettingsDraft
 {
+    internal UsbBackupSettings UsbBackup=new();
     internal bool SyncEnabled=false,RememberWindowPosition=false,BackupOnStartup=false;
     internal string LocalFile="",DataDirectory="",Theme="Системная",Language="auto";
     internal int Poll=60,StatsPublish=60,Debounce=1500,Stable=1200,Retry=60,Offline=30,
@@ -36,6 +37,7 @@ internal sealed class SettingsDraft
         m.Debounce=c.DebounceMs;m.Stable=c.StableMs;m.Retry=c.RetrySeconds;
         m.Offline=c.NotifyAfterMinutes;m.Copies=c.BackupCopies;m.Days=c.BackupDays;
         m.BackupOnStartup=c.BackupOnStartup;m.StartupBackupKeep=c.StartupBackupKeep;
+        m.UsbBackup=c.UsbBackup;
         m.LogMb=c.LogSizeMB;m.LogFiles=c.LogFiles;m.LogLevel=c.LogLevel;
         m.Clouds=c.Clouds.Select(CloudDraft.From).ToList();
         foreach(var cloud in m.Clouds.Where(x=>x.Provider=="WebDAV" && x.CredentialTarget.Length>0))
@@ -65,6 +67,7 @@ internal sealed class SettingsDraft
         return m;
     }
     internal SettingsDraft Clone()=>new(){SyncEnabled=SyncEnabled,RememberWindowPosition=RememberWindowPosition,
+        UsbBackup=UsbBackup,
         BackupOnStartup=BackupOnStartup,StartupBackupKeep=StartupBackupKeep,LocalFile=LocalFile,DataDirectory=DataDirectory,Theme=Theme,Language=Language,
         Poll=Poll,StatsPublish=StatsPublish,Debounce=Debounce,Stable=Stable,Retry=Retry,Offline=Offline,Copies=Copies,Days=Days,
         LogMb=LogMb,LogFiles=LogFiles,
@@ -79,6 +82,7 @@ internal static class SettingsStore
     }
     internal static string Ini(SettingsDraft m)
     {
+        m.UsbBackup.Validate();
         if(m.LocalFile.Length==0 || !m.LocalFile.EndsWith(".kdbx",StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("Выберите файл KeePass (.kdbx)");
         if(m.DataDirectory.Length==0)throw new ArgumentException("Укажите папку данных KeyPassXC Cloud Sync");
@@ -100,6 +104,12 @@ internal static class SettingsStore
             .AppendLine("[Backup]").AppendLine("MinCopies = "+m.Copies).AppendLine("MinDays = "+m.Days)
             .AppendLine("OnStartup = "+(m.BackupOnStartup?"true":"false"))
             .AppendLine("KeepStartupCopies = "+m.StartupBackupKeep).AppendLine()
+            .AppendLine("[UsbBackup]").AppendLine("Enabled = "+(m.UsbBackup.Enabled?"true":"false"))
+            .AppendLine("VolumeSerial = "+Safe(m.UsbBackup.VolumeSerial))
+            .AppendLine("VolumeLabel = "+Safe(m.UsbBackup.VolumeLabel))
+            .AppendLine("Folder = "+Safe(m.UsbBackup.Folder))
+            .AppendLine("IntervalDays = "+m.UsbBackup.IntervalDays)
+            .AppendLine("KeepCopies = "+m.UsbBackup.KeepCopies).AppendLine()
             .AppendLine("[Logging]").AppendLine("Level = "+Safe(m.LogLevel))
             .AppendLine("MaxSizeMB = "+m.LogMb).AppendLine("MaxFiles = "+m.LogFiles).AppendLine()
             .AppendLine("[UI]").AppendLine("Theme = "+Safe(m.Theme))

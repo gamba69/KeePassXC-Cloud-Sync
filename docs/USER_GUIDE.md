@@ -194,6 +194,12 @@ If independent KDBX revisions appear, do not manually overwrite one remote file 
 
 Keep at least the configured retention set: by default, a minimum of 20 backups and all backups younger than 30 days (subject to the documented ancestry and protected-conflict rules). Optional startup backups are local and disabled by default; if enabled they run before the first synchronization cycle. Local startup-backup errors produce warnings, not silent destructive recovery.
 
+### Offline USB backups
+
+In Settings, under the local backup options, select a folder on the connected backup drive, enable automatic USB backups, set the interval and retention count, and save. The filesystem serial identifies the drive regardless of its letter. Formatting requires selecting the drive again. A fixed local volume may also be selected because some USB SSDs and encrypted devices report themselves as fixed drives.
+
+The application checks approximately every ten seconds while running, including in the tray and with synchronization disabled. It backs up only the local encrypted KDBX, without cloud access or decryption. The most recent published USB backup for the same database filename in the selected folder sets the minimum interval (24 hours per day). Use separate folders for unrelated databases with the same filename. Old copies are removed only after a verified new copy is published. A desktop notification reports success or failure. Keep the drive disconnected between backups and use Windows safe removal after copying finishes.
+
 ## New computer and multi-cloud topology
 
 Every computer must have a unique installation identity and **its own state directory**. Do not copy `state.json` from a different PC. On a new computer, connect to a known remote vault and complete local provider authorization; the program may advertise cloud connections as suggestions, but secrets do not propagate in topology. Shared topology changes may be queued; publication and acknowledgment are distinct events. Deleting an archived cloud record does **not** erase remote KDBX history. Removing a computer from topology does **not** revoke its credentials at the cloud provider: rotate or revoke those separately.

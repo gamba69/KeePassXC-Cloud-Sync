@@ -15,7 +15,11 @@ internal static class Program
             Run("broken source does not delete previous copy",InvalidSource);
             Run("unrelated files are never deleted",Unrelated);
             Run("database path must be a file",DirectoryNotDatabase);
-            Console.WriteLine($"[SUMMARY] BackupTests: {_passed}/6 passed.");
+            Run("USB interval and retention",UsbIntervalRetention);
+            Run("USB rejects invalid or missing sources",UsbInvalidSource);
+            Run("USB rejects traversal and disconnected volumes",UsbUnsafe);
+            Run("USB interval survives drive letter changes",UsbMovedVolume);
+            Console.WriteLine($"[SUMMARY] BackupTests: {_passed}/10 passed.");
             return 0;
         }
         catch(Exception ex){TestReporter.Unhandled("BackupTests",ex);return 1;}
@@ -40,6 +44,79 @@ internal static class Program
     {
         if(!condition)throw new InvalidOperationException(message);
     }
+    private static UsbBackupSettings UsbSettings()=>new(true,"12345678","USB","offline",7,2);
+    private static void UsbIntervalRetention()=>WithFixture((root,local,_)=>
+    {
+        WriteSyntheticHeader(local);
+        var now=new DateTimeOffset(2026,12,1,12,0,0,TimeSpan.Zero);
+        var options=UsbSettings();
+        UsbBackupService.Result? RunCopy()=>UsbBackupService.CreateIfDue(local,root,options,()=>true,default,()=>now);
+        var first=RunCopy();
+        Assert(first is not null && Hashes.Sha256(first.Path)==Hashes.Sha256(local),"USB copy missing or corrupt");
+        now=now.AddDays(7).AddTicks(-1);
+        Assert(RunCopy() is null,"interval was not enforced");
+        now=now.AddTicks(1);
+        Assert(RunCopy() is not null,"exact interval was not accepted");
+        var unrelated=Path.Combine(root,"offline","unrelated.kdbx");
+        File.WriteAllText(unrelated,"untouched");
+        now=now.AddDays(7);
+        Assert(RunCopy() is not null,"third backup missing");
+        Assert(!File.Exists(first!.Path) && File.Exists(unrelated),"incorrect retention");
+        Assert(Directory.GetFiles(Path.Combine(root,"offline"),"Vault-usb-*.kdbx").Length==2,"retention count wrong");
+    });
+    private static void UsbInvalidSource()=>WithFixture((root,local,_)=>
+    {
+        var options=UsbSettings();
+        var now=new DateTimeOffset(2026,12,1,12,0,0,TimeSpan.Zero);
+        UsbBackupService.Result? RunCopy()=>UsbBackupService.CreateIfDue(local,root,options,()=>true,default,()=>now);
+        Assert(RunCopy() is null && !Directory.Exists(Path.Combine(root,"offline")),"missing source was copied");
+        WriteSyntheticHeader(local);
+        var first=RunCopy();
+        Assert(first is not null,"valid backup missing");
+        now=now.AddDays(7);File.WriteAllText(local,"invalid");
+        var rejected=false;
+        try{RunCopy();}catch(Exception){rejected=true;}
+        Assert(rejected && File.Exists(first!.Path),"invalid source destroyed a valid copy");
+        Assert(!Directory.EnumerateFiles(Path.Combine(root,"offline"),"*.tmp").Any(),"temporary file left behind");
+    });
+    private static void UsbMovedVolume()=>WithFixture((root,local,_)=>
+    {
+        WriteSyntheticHeader(local);
+        var a=Path.Combine(root,"volume-a");var b=Path.Combine(root,"volume-b");
+        Directory.CreateDirectory(a);
+        var now=new DateTimeOffset(2026,12,1,12,0,0,TimeSpan.Zero);
+        var options=UsbSettings();
+        Assert(UsbBackupService.CreateIfDue(local,a,options,()=>true,default,()=>now) is not null,"initial copy missing");
+        Directory.Move(a,b);
+        Assert(UsbBackupService.CreateIfDue(local,b,options,()=>true,default,()=>now.AddDays(1)) is null,"drive letter change reset interval");
+        Assert(UsbBackupService.CreateIfDue(local,b,options with{Enabled=false},()=>true,default,()=>now.AddDays(8)) is null,"disabled backup ran");
+    });
+    private static void UsbUnsafe()=>WithFixture((root,local,_)=>
+    {
+        WriteSyntheticHeader(local);
+        var options=UsbSettings();
+        foreach(var serial in new[]{"","1234","00000000","not-a-serial"})
+        {
+            var rejected=false;
+            try{(options with{VolumeSerial=serial}).Validate();}catch(FormatException){rejected=true;}
+            Assert(rejected,"invalid serial accepted: "+serial);
+        }
+        foreach(var path in new[]{"../outside","C:/outside","/outside","nested/../outside"})
+        {
+            var rejected=false;
+            try{(options with{Folder=path}).Validate();}catch(FormatException){rejected=true;}
+            Assert(rejected,"unsafe folder accepted: "+path);
+        }
+        var removed=false;
+        try{UsbBackupService.CreateIfDue(local,root,options,()=>false,default);}
+        catch(IOException){removed=true;}
+        Assert(removed && !Directory.Exists(Path.Combine(root,"offline")),"disconnected volume was used");
+        var checks=0;
+        removed=false;
+        try{UsbBackupService.CreateIfDue(local,root,options,()=>++checks<4,default);}
+        catch(IOException){removed=true;}
+        Assert(removed && !Directory.EnumerateFiles(Path.Combine(root,"offline"),"*.kdbx").Any(),"copy published after removal");
+    });
     // Synthetic header is *structurally* valid KDBX4; not an encrypted KeePass database.
     private static void WriteSyntheticHeader(string path)
     {

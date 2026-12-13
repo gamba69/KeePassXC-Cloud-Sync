@@ -8,6 +8,19 @@ internal static class UiLang
 {
     private static readonly Dictionary<string,(string Uk,string En)> Terms = new(StringComparer.Ordinal)
     {
+        ["Резервное копирование на USB"] = ("Резервне копіювання на USB", "USB backup"),
+        ["Автоматически копировать KDBX на носитель"] = ("Автоматично копіювати KDBX на носій", "Automatically back up KDBX to the drive"),
+        ["Носитель не выбран"] = ("Носій не вибрано", "No drive selected"),
+        ["Папка на носителе"] = ("Папка на носії", "Folder on the drive"),
+        ["Выберите папку на резервном носителе"] = ("Виберіть папку на резервному носії", "Choose a folder on the backup drive"),
+        ["Выберите доступный локальный диск с серийным номером тома."] = ("Виберіть доступний локальний диск із серійним номером тому.", "Select an accessible local drive with a volume serial number."),
+        ["Минимальный интервал копирования, дней"] = ("Мінімальний інтервал копіювання, днів", "Minimum backup interval, days"),
+        ["Хранить последние резервные копии USB"] = ("Зберігати останні резервні копії USB", "Keep latest USB backups"),
+        ["Копирование выполняется при подключении выбранного носителя, даже если синхронизация выключена."] = ("Копіювання виконується при підключенні вибраного носія, навіть якщо синхронізацію вимкнено.", "Backups run when the selected drive is connected, even if synchronization is disabled."),
+        ["USB: резервная копия создана"] = ("USB: резервну копію створено", "USB: backup created"),
+        ["USB: ошибка резервного копирования"] = ("USB: помилка резервного копіювання", "USB: backup failed"),
+        ["USB: копия создана, ошибка очистки"] = ("USB: копію створено, помилка очищення", "USB: backup created, cleanup failed"),
+        ["Сначала выберите резервный носитель."] = ("Спочатку виберіть резервний носій.", "Select a backup drive first."),
         ["Приложение продолжает работу в фоновом режиме."] = ("Застосунок продовжує працювати у фоновому режимі.", "The application continues running in the background."),
         ["Синхронизация KDBX включена."] = ("Синхронізацію KDBX увімкнено.", "KDBX synchronization is enabled."),
         ["Синхронизация KDBX остаётся выключенной."] = ("Синхронізація KDBX залишається вимкненою.", "KDBX synchronization remains disabled."),

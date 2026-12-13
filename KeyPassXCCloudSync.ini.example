@@ -23,6 +23,15 @@ MinDays = 30
 OnStartup = false
 KeepStartupCopies = 30
 
+[UsbBackup]
+; Local settings only. Select the drive and folder in Settings before enabling.
+Enabled = false
+VolumeSerial =
+VolumeLabel =
+Folder = .
+IntervalDays = 7
+KeepCopies = 10
+
 [Logging]
 Level = Info
 MaxSizeMB = 5

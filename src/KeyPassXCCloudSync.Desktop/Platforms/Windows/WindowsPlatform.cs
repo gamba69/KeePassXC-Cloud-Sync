@@ -21,6 +21,7 @@ internal sealed class WindowsDesktopPlatform : IPlatformServices, IDesktopHost, 
     public IInstanceCoordinator Instances {get;}=new WindowsInstanceCoordinator();
     public ISecretStore Secrets=>_credentials;
     public IPlatformChangeMonitoring Changes {get;}=new WindowsChangeMonitoring();
+    public IUsbBackupVolumes BackupVolumes {get;}=new WindowsUsbBackupVolumes();
     public IPlatformCliRunner Cli {get;}=new WindowsCliRunner();
     public IAutostartService Autostart=>_autostart;
     public IDatabaseLockService DatabaseLocks=>_locks;

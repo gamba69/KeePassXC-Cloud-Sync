@@ -57,6 +57,7 @@ internal interface IPlatformServices
     IPlatformPaths Paths {get;}
     IExternalBrowser Browser {get;}
     IPlatformProcessLauncher Processes {get;}
+    IUsbBackupVolumes? BackupVolumes => null;
 }
 internal static class PlatformServices
 {

@@ -22,6 +22,8 @@ internal sealed class EngineHost : IDisposable
     private readonly CloudRequestMailbox _cloudRequests=new();
     private IndependentCloudScheduler? _cloudScheduler;
     private Task? _worker;
+    private Task? _usbBackupWorker;
+    internal event Action<string,string>? UsbBackupNotification;
     private readonly List<Task> _retiredSchedulers=new();
     private Task? _statisticsJob;
     private CancellationTokenSource? _statisticsCancel;
@@ -71,6 +73,9 @@ internal sealed class EngineHost : IDisposable
         }
         _networkMonitor=PlatformServices.Current.Changes.WatchNetwork(Wake);
         _worker=Task.Run(RunWithStartupBackupAsync);
+        if(PlatformServices.Current.BackupVolumes is { } volumes)
+            _usbBackupWorker=Task.Run(()=>UsbBackupLoop.RunAsync(volumes,Gate,()=>Current,
+                (title,detail)=>UsbBackupNotification?.Invoke(title,detail),_stop.Token));
     }
     // Startup snapshots must finish before the very first synchronization cycle.
     // Run on a worker thread: a large database must never freeze the Avalonia UI.
@@ -531,6 +536,7 @@ internal sealed class EngineHost : IDisposable
         _networkMonitor?.Dispose();
         var work=new List<Task>(_retiredSchedulers);
         if(_worker is not null)work.Add(_worker);
+        if(_usbBackupWorker is not null)work.Add(_usbBackupWorker);
         if(_cloudScheduler is not null)work.Add(_cloudScheduler.Completion);
         if(_statisticsJob is not null)work.Add(_statisticsJob);
         try

@@ -27,6 +27,7 @@ public sealed class AppOptions
     public required int BackupDays { get; init; }
     public required bool BackupOnStartup { get; init; }
     public required int StartupBackupKeep { get; init; }
+    internal UsbBackupSettings UsbBackup { get; init; }=new();
     public required string LogLevel { get; init; }
     public required int LogSizeMB { get; init; }
     public required int LogFiles { get; init; }
@@ -163,7 +164,13 @@ public sealed class AppOptions
         if(string.Equals(local,state,PlatformServices.Current.Paths.PathComparison))throw new FormatException("StateFile cannot be LocalFile");
         var level=Get("Logging","Level","Info");
         if(level is not ("Info" or "Debug")) throw new FormatException("Logging Level must be Info or Debug");
+        var usb=new UsbBackupSettings(Boolean("UsbBackup","Enabled","false"),
+            Get("UsbBackup","VolumeSerial",""),Get("UsbBackup","VolumeLabel",""),
+            Get("UsbBackup","Folder","."),Num("UsbBackup","IntervalDays",1,3650,"7"),
+            Num("UsbBackup","KeepCopies",1,999,"10"));
+        usb.Validate();
         return new AppOptions { ConfigPath=file,LocalFile=local,StateFile=state,DataDirectory=Path.GetDirectoryName(state)!,
+            UsbBackup=usb,
             Clouds=clouds,TrayEnabled=Boolean("General","TrayEnabled","true"),
             SyncEnabled=Boolean("General","SyncEnabled","false"),
             PollSeconds=Num("Sync","PollSeconds",10,86400,"60"),

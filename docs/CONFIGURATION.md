@@ -27,6 +27,8 @@
 
 `[Backup]`: `MinCopies` — 20–10000, default 20; `MinDays` — 30–3650, default 30; `OnStartup` — `false` unless enabled; `KeepStartupCopies` — 1–999, default 30.
 
+`[UsbBackup]` (local only): `Enabled` — default `false`; `VolumeSerial` — eight hexadecimal digits of the filesystem serial; `VolumeLabel` — display only; `Folder` — path relative to the volume root (`.` for the root); `IntervalDays` — 1–3650, default 7; `KeepCopies` — 1–999, default 10. Use the folder picker in Settings to register the destination. No drive letter is stored.
+
 `[Logging]`: `Level` — `Info` or `Debug`, default `Info`; `MaxSizeMB` — 1–100, default 5; `MaxFiles` — 1–100, default 5.
 
 `[UI]`: `Theme` (internal localized theme values; select Automatic, Dark or Light from the UI), `Language` (`auto`, `en`, `ru`, `uk`), `RememberWindowPosition` (`true` or `false`). These are UI data values and **not the language of project documentation**.

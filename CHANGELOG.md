@@ -4,6 +4,27 @@ All notable application and repository changes are recorded here, newest first.
 This is the only release-history document. All other documentation describes
 only the latest application behavior.
 
+## [10.0.1] - 2026-12-13
+
+### Fixed
+
+- Align the README, protocol reference and security policy with the centralized application version to pass the source audit.
+
+## [10.0.0] - 2026-12-13
+
+### Added
+
+- Optional automatic offline KDBX backups to a user-selected local volume and folder.
+- Identify the selected volume by its filesystem serial number, independent of its drive letter.
+- Configurable minimum interval in days and retention count; verified backup timestamps on the volume determine the interval across restarts.
+- Background checks while the application is running, including when synchronization is paused or the window is hidden.
+- Verify KDBX headers and SHA-256 before publishing a flushed, non-overwriting copy; prune only after successful publication.
+- Native success and failure notifications, with retry throttling, and Russian, Ukrainian and English settings.
+
+### Tests
+
+- Cover interval boundaries, missing and invalid sources, retention, unrelated files, unsafe paths and volume removal.
+
 ## [9.2.3] - 2026-12-13
 
 ### Added

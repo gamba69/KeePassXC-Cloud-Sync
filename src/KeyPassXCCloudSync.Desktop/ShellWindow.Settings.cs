@@ -320,6 +320,7 @@ internal sealed partial class ShellWindow : Window
         local.Children.Add(Muted("Копии при старте хранятся только на этом ПК в папке startup-backups внутри каталога состояния. " +
             "Формат: Имя-YYYY-MM-DD-01.kdbx … -99.kdbx. При ошибке появится предупреждение. " +
             "Старые копии удаляются только после проверки новой.",11));
+        local.Children.Add(BuildUsbBackupSettings());
         local.Children.Add(Text("Поведение компьютера",16,true));
         local.Children.Add(NumberInput(_draft.Offline,n=>_draft.Offline=n,"Локальное предупреждение об офлайне, мин",1,10080));
         var auto=new CheckBox{Content=UiLang.T("Запускать KeyPassXC Cloud Sync при входе в Windows"),
