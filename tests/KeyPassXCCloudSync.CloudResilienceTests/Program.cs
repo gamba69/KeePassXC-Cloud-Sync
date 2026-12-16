@@ -11,6 +11,41 @@ static CloudFailure Failure(string provider,Exception ex)
     =>CloudErrorPolicy.Classify(provider,ex);
 static HttpRequestException Http(int status)=>new("synthetic status",null,(HttpStatusCode)status);
 
+foreach(var (diagnostic,code,kind) in new (string,string,CloudFailureKind)[]
+{
+    ("connection refused","PROTON_NETWORK",CloudFailureKind.Transient),
+    ("HTTP 503","PROTON_SERVICE",CloudFailureKind.Transient),
+    ("HTTP 429","RATE_LIMIT",CloudFailureKind.RateLimited),
+    ("session expired","PROTON_AUTH",CloudFailureKind.Authentication),
+    ("certificate verification failed","PROTON_TLS",CloudFailureKind.Unknown),
+    ("hash mismatch; connection refused","PROTON_INTEGRITY",CloudFailureKind.Safety),
+    ("unexpected error","CLI_FAILED",CloudFailureKind.Unknown),
+    ("","CLI_FAILED",CloudFailureKind.Unknown)
+})
+{
+    const string privateData="PRIVATE-TEST-TOKEN";
+    var error=ProtonCliFailure.Exit(1,diagnostic+" "+privateData,["filesystem","list",privateData]);
+    Verify("Proton classification: "+code, error.Code==code && error.Kind==kind &&
+        error.Message.Contains("filesystem list, exit 1",StringComparison.Ordinal) &&
+        !error.Message.Contains(privateData,StringComparison.Ordinal) &&
+        Failure("ProtonDrive",error).BlocksPublication==(kind is CloudFailureKind.Unknown or CloudFailureKind.Safety));
+}
+Verify("Proton launch and timeout classifications",ProtonCliFailure.Launch(2).Code=="PROTON_CLI_MISSING" &&
+    ProtonCliFailure.Launch(5).Kind==CloudFailureKind.Configuration &&
+    ProtonCliFailure.Timeout(60,["filesystem","list"]).Kind==CloudFailureKind.Transient);
+var topologyRetry=new AppState{TopologyError="old failure"};
+var retryNow=DateTimeOffset.UtcNow;
+Verify("persisted topology error without deadline retries",TopologyRecovery.Due(topologyRetry,retryNow));
+TopologyRecovery.Record(topologyRetry,"new failure",5,retryNow);
+Verify("topology retry is throttled",!TopologyRecovery.Due(topologyRetry,retryNow.AddSeconds(59)) &&
+    TopologyRecovery.Due(topologyRetry,retryNow.AddSeconds(60)));
+Verify("topology retry does not accept partial observations or writes",
+    !TopologyRecovery.CanClear(4,3,true) && !TopologyRecovery.CanClear(4,4,false) &&
+    TopologyRecovery.CanClear(4,4,true));
+TopologyRecovery.Clear(topologyRetry);
+Verify("verified topology clears error and deadline",topologyRetry.TopologyError is null &&
+    topologyRetry.TopologyRetryAfterUtc is null);
+
 foreach(var (provider,code,expected) in new (string,int,CloudFailureKind)[]
 {
     ("GoogleDrive",401,CloudFailureKind.Authentication),

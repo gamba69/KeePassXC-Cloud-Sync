@@ -37,6 +37,27 @@ internal static class UiErrorDisplay
             "PROTON_CLI_MISSING" => L("Не найден Proton Drive CLI. Проверьте путь.",
                 "Не знайдено Proton Drive CLI. Перевірте шлях.",
                 "Proton Drive CLI not found. Check executable path."),
+            "CLI_FAILED" => L("Proton CLI завершился с неизвестной ошибкой. Проверьте сеть и журнал Proton CLI; повторите проверку. Не удаляйте облако.",
+                "Proton CLI завершився з невідомою помилкою. Перевірте мережу й журнал Proton CLI; повторіть перевірку. Не видаляйте хмару.",
+                "Proton CLI failed for an unknown reason. Check the network and Proton CLI logs, then retry. Do not remove the cloud."),
+            "CLI_TIMEOUT" => L("Proton CLI не ответил вовремя. Проверьте сеть; при повторении увеличьте тайм-аут облака.",
+                "Proton CLI не відповів вчасно. Перевірте мережу; якщо це повторюється, збільште тайм-аут хмари.",
+                "Proton CLI timed out. Check connectivity; if recurring, increase the cloud timeout."),
+            "PROTON_NETWORK" or "PROTON_SERVICE" => L("Proton Drive временно недоступен. Проверьте интернет; повтор автоматически.",
+                "Proton Drive тимчасово недоступний. Перевірте інтернет; повтор автоматично.",
+                "Proton Drive temporarily unavailable. Check connectivity; retry is automatic."),
+            "PROTON_CLI_START" => L("Не удалось запустить Proton CLI. Проверьте путь, права и установленную версию CLI.",
+                "Не вдалося запустити Proton CLI. Перевірте шлях, права та встановлену версію CLI.",
+                "Cannot start Proton CLI. Check its path, permissions and installed version."),
+            "PROTON_TLS" => L("Proton CLI не смог проверить сертификат. Проверьте системное время и сертификаты; не отключайте проверку TLS.",
+                "Proton CLI не зміг перевірити сертифікат. Перевірте системний час і сертифікати; не вимикайте перевірку TLS.",
+                "Proton CLI certificate verification failed. Check system time and certificates; do not disable TLS checks."),
+            "PROTON_INTEGRITY" => L("Proton CLI сообщил о нарушении целостности. Не удаляйте данные; сохраните журнал и обратитесь за поддержкой.",
+                "Proton CLI повідомив про порушення цілісності. Не видаляйте дані; збережіть журнал і зверніться по підтримку.",
+                "Proton CLI reported an integrity failure. Do not delete data; retain the log and seek support."),
+            "UNKNOWN" => L("Неизвестная ошибка облака. Повторите проверку; если ошибка остаётся, откройте технические подробности.",
+                "Невідома помилка хмари. Повторіть перевірку; якщо помилка залишається, відкрийте технічні подробиці.",
+                "Unknown cloud error. Retry; if it persists, open the technical details."),
             "AUTH_REQUIRED" => L("Доступ отклонён. Проверьте учётные данные и права.",
                 "Доступ відхилено. Перевірте облікові дані та права.",
                 "Access denied. Check credentials and permissions."),
@@ -57,6 +78,51 @@ internal static class UiErrorDisplay
             _ => Present(status.Error)
         };
         return detail;
+    }
+
+    internal static string PresentTopology(string raw)
+    {
+        // Older persisted errors did not include the transport problem code.
+        if(raw.StartsWith("Unsafe topology observation from ",StringComparison.Ordinal) ||
+           raw.StartsWith("Unsafe topology publication to ",StringComparison.Ordinal))
+        {
+            var separator=raw.IndexOf(": ",StringComparison.Ordinal);
+            var prefix=raw.StartsWith("Unsafe topology observation from ",StringComparison.Ordinal)
+                ?"Unsafe topology observation from ":"Unsafe topology publication to ";
+            var cloud=separator>prefix.Length?raw[prefix.Length..separator]:"";
+            var detail=separator>=0?raw[(separator+2)..]:raw;
+            var match=Regex.Match(detail,@"^\[([A-Z_]+)\] ",RegexOptions.CultureInvariant);
+            var code=match.Success?match.Groups[1].Value:
+                detail.Contains("Proton Drive CLI operation failed",StringComparison.Ordinal)?"CLI_FAILED":"UNKNOWN";
+            return L("Не удалось безопасно согласовать общую конфигурацию",
+                "Не вдалося безпечно узгодити спільну конфігурацію",
+                "Could not safely reconcile shared configuration")+
+                (cloud.Length>0?" ("+cloud+")":"")+". "+PresentCloud(new ReplicaStatus{ProblemCode=code,Error=detail});
+        }
+        if(raw.Contains("Concurrent topology edits",StringComparison.Ordinal) ||
+           raw.Contains("Topology edited elsewhere",StringComparison.Ordinal) ||
+           raw.Contains("Topology changed while saving",StringComparison.Ordinal))
+            return L("Конфликт изменений общей конфигурации. Не меняйте настройки на других ПК; перепроверьте топологию. Если ошибка остаётся, сохраните подробности для ручного разрешения.",
+                "Конфлікт змін спільної конфігурації. Не змінюйте налаштування на інших ПК; перевірте топологію повторно. Якщо помилка залишається, збережіть подробиці для ручного розв'язання.",
+                "Conflicting shared configuration edits. Stop editing settings on other PCs and retry. If unresolved, retain the details for manual resolution.");
+        if(raw.Contains("Different topologies",StringComparison.Ordinal) ||
+           raw.Contains("topology identity mismatch",StringComparison.OrdinalIgnoreCase))
+            return L("Обнаружены разные идентификаторы общей конфигурации. Проверьте, что все подключения указывают на одну базу и правильные облачные папки. Ничего не удаляйте.",
+                "Виявлено різні ідентифікатори спільної конфігурації. Перевірте, що всі підключення вказують на одну базу й правильні хмарні папки. Нічого не видаляйте.",
+                "Different shared configuration identities found. Check that all connections refer to the same vault and intended cloud folders. Do not delete anything.");
+        if(raw.Contains("Remote topology missing",StringComparison.Ordinal))
+            return L("Общая конфигурация не найдена в облаках. Проверьте доступ и облачные папки; не создавайте новую топологию вручную.",
+                "Спільну конфігурацію не знайдено у хмарах. Перевірте доступ і хмарні папки; не створюйте нову топологію вручну.",
+                "Shared configuration not found in clouds. Check access and remote folders; do not create a new topology manually.");
+        if(raw.Contains("Invalid shared topology",StringComparison.Ordinal) ||
+           raw.Contains("Invalid topology computer ID",StringComparison.Ordinal) ||
+           raw.Contains("Empty shared topology",StringComparison.Ordinal))
+            return L("Метаданные общей конфигурации некорректны. Не изменяйте и не удаляйте их; откройте технические подробности.",
+                "Метадані спільної конфігурації некоректні. Не змінюйте й не видаляйте їх; відкрийте технічні подробиці.",
+                "Shared configuration metadata is invalid. Do not modify or delete it; open the technical details.");
+        return L("Не удалось проверить общую конфигурацию. Проверьте доступ к облакам и повторите проверку; при повторении откройте технические подробности.",
+            "Не вдалося перевірити спільну конфігурацію. Перевірте доступ до хмар і повторіть перевірку; якщо помилка повторюється, відкрийте технічні подробиці.",
+            "Shared configuration could not be verified. Check cloud access and retry; if it persists, open the technical details.");
     }
 
     internal static string Present(string? raw)

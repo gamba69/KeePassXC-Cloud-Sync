@@ -76,6 +76,7 @@ public sealed class AppState
     public bool TopologyRefreshNeeded {get;set;}
     public bool TopologyDisabled {get;set;}
     public string? TopologyError {get;set;}
+    public DateTimeOffset? TopologyRetryAfterUtc {get;set;}
     public long LocalFileStamp {get;set;}
     public long LocalFileLength {get;set;}
     public DateTimeOffset? LastLocalContentCheckUtc {get;set;}

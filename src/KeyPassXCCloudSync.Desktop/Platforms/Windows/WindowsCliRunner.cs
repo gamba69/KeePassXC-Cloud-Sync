@@ -16,7 +16,11 @@ internal sealed class WindowsCliRunner : IPlatformCliRunner
         process.StartInfo.RedirectStandardError=true;
         foreach(var argument in arguments)process.StartInfo.ArgumentList.Add(argument);
         process.StartInfo.Environment["PROTON_DRIVE_LOG_LEVEL"]="ERROR";
-        if(!process.Start())throw new IOException("Could not launch Proton Drive CLI");
+        try
+        {
+            if(!process.Start())throw ProtonCliFailure.Launch(0);
+        }
+        catch(System.ComponentModel.Win32Exception e){throw ProtonCliFailure.Launch(e.NativeErrorCode);}
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
         try
@@ -27,24 +31,13 @@ internal sealed class WindowsCliRunner : IPlatformCliRunner
             var output=await stdout;
             var diagnostic=await stderr;
             if(process.ExitCode!=0)
-            {
-                // Classify only known authentication phrases. Never log or
-                // propagate raw stderr: it can contain sensitive CLI output.
-                if(diagnostic.Contains("not logged in",StringComparison.OrdinalIgnoreCase) ||
-                   diagnostic.Contains("login required",StringComparison.OrdinalIgnoreCase) ||
-                   diagnostic.Contains("session expired",StringComparison.OrdinalIgnoreCase) ||
-                   diagnostic.Contains("authentication required",StringComparison.OrdinalIgnoreCase))
-                    throw new CloudTransportException("PROTON_AUTH",CloudFailureKind.Authentication,
-                        "Proton Drive CLI session requires login");
-                throw new CloudTransportException("CLI_FAILED",CloudFailureKind.Unknown,
-                    $"Proton Drive CLI operation failed (exit {process.ExitCode}); consult Proton CLI logs");
-            }
+                throw ProtonCliFailure.Exit(process.ExitCode,diagnostic,arguments);
             return output;
         }
         catch(OperationCanceledException) when(!cancellationToken.IsCancellationRequested && timeout.IsCancellationRequested)
         {
             TryKill(process);
-            throw new CloudTransportException("CLI_TIMEOUT",CloudFailureKind.Transient,"Proton Drive CLI operation timed out");
+            throw ProtonCliFailure.Timeout(timeoutSeconds,arguments);
         }
         catch
         {

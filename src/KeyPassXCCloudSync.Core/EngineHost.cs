@@ -200,6 +200,16 @@ internal sealed class EngineHost : IDisposable
         catch(ObjectDisposedException){}
     }
     internal void Wake(){Interlocked.Exchange(ref _forceNext,1);SignalWake();}
+    internal void RequestTopologyCheck()
+    {
+        Interlocked.Exchange(ref _forceTopology,1);
+        SignalWake();
+    }
+    internal void RequestSyncNow()
+    {
+        Interlocked.Exchange(ref _forceNext,1);
+        RequestTopologyCheck();
+    }
     // Called only AFTER the browser OAuth handshake and saved account succeed.
     // Preserve remote cursors, version graphs and local immutable backups.
     internal async Task ResumeCloudAfterLoginAsync(string cloudId)
@@ -300,7 +310,7 @@ internal sealed class EngineHost : IDisposable
                 new Dictionary<string,V2Engine.ScanOutcome>(StringComparer.Ordinal)
                     {[cloud.CloudId]=prepared});
             var state=SyncStorage.LoadState(cfg.StateFile);
-            if(state.TopologyRefreshNeeded)
+            if(state.TopologyRefreshNeeded && !TopologyRecovery.HasError(state))
             {
                 Interlocked.Exchange(ref _forceTopology,1);
                 SignalWake();
@@ -405,7 +415,7 @@ internal sealed class EngineHost : IDisposable
                         {
                             log.Warn("Paused control plane: "+e.Message);
                             var failure=SyncStorage.LoadState(cfg.StateFile);
-                            failure.TopologyError=e.Message;
+                            TopologyRecovery.Record(failure,e.Message,cfg.RetrySeconds,DateTimeOffset.UtcNow);
                             SyncStorage.SaveState(cfg.StateFile,failure);
                         }
                         var idleState=SyncStorage.LoadState(cfg.StateFile);
@@ -425,7 +435,8 @@ internal sealed class EngineHost : IDisposable
                         // Overdue/failed stats exchange must not create a one-second retry loop.
                         var nextStats=statsSeconds<=0 ? nextCloud : statsSeconds;
                         wait=idleState.TopologyDisabled?86400:
-                            cfg.Clouds.Count==0?60:Math.Min(nextCloud,nextStats);
+                            cfg.Clouds.Count==0?60:TopologyRecovery.WaitSeconds(idleState,
+                                Math.Min(nextCloud,nextStats),DateTimeOffset.UtcNow);
                         ReportProgress("PAUSED","KDBX на паузе · следующий опрос топологии",
                             DateTimeOffset.UtcNow.AddSeconds(wait));
                     }
@@ -456,17 +467,25 @@ internal sealed class EngineHost : IDisposable
                             await engine.RunOnceAsync(_stop.Token,forceAll,requested);
                         }
                         EnsureCloudScheduler(cfg);
-                        var topology=await TopologyCoordinator.RunAsync(cfg,log,_stop.Token,
-                            Interlocked.Exchange(ref _forceTopology,0)!=0);
-                        if(topology.Reload)
-                            SharedConfigurationReloaded?.Invoke();
-                        if(!topology.Left)
-                            StartStatisticsJob(cfg,log);
+                        try
+                        {
+                            var topology=await TopologyCoordinator.RunAsync(cfg,log,_stop.Token,
+                                Interlocked.Exchange(ref _forceTopology,0)!=0);
+                            if(topology.Reload)
+                                SharedConfigurationReloaded?.Invoke();
+                            if(!topology.Left)
+                                StartStatisticsJob(cfg,log);
+                        }
+                        catch(OperationCanceledException) when(_stop.IsCancellationRequested){throw;}
+                        catch(Exception e)
+                        {
+                            log.Warn("Control plane: "+e.Message);
+                            var st=SyncStorage.LoadState(cfg.StateFile);
+                            TopologyRecovery.Record(st,e.Message,cfg.RetrySeconds,DateTimeOffset.UtcNow);
+                            SyncStorage.SaveState(cfg.StateFile,st);
+                        }
                     }
                     catch(OperationCanceledException) when(_stop.IsCancellationRequested){break;}
-                    catch(SyncSafetyException e){log.Warn("Control plane: "+e.Message);
-                        var st=SyncStorage.LoadState(cfg.StateFile);st.TopologyError=e.Message;
-                        SyncStorage.SaveState(cfg.StateFile,st);}
 
                     catch(Exception e){log.Warn("Sync cycle failed: "+e.GetType().Name+": "+e.Message);}
                     var state=SyncStorage.LoadState(cfg.StateFile);
@@ -492,7 +511,8 @@ internal sealed class EngineHost : IDisposable
                     if(localChanged && (state.LastAttemptUtc is null ||
                        DateTimeOffset.UtcNow-state.LastAttemptUtc>=TimeSpan.FromSeconds(cfg.RetrySeconds)))
                         Interlocked.Exchange(ref _forceNext,1);
-                    wait=state.TopologyDisabled?60:Math.Min(60,Math.Max(10,cfg.RetrySeconds));
+                    wait=state.TopologyDisabled?60:TopologyRecovery.WaitSeconds(state,
+                        Math.Min(60,Math.Max(10,cfg.RetrySeconds)),DateTimeOffset.UtcNow);
                     ReportProgress("WAIT",state.Result=="SYNCED"?
                         "Ожидаю следующей проверки":
                         state.Result=="CONFLICT"?"Требуется разрешение конфликта":

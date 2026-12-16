@@ -266,7 +266,15 @@ internal sealed partial class ShellWindow : Window
         _pollCountdownLabels.Add((countdown,cloud.Id));
         Grid.SetColumn(countdown,1);pollLine.Children.Add(countdown);
         details.Children.Add(pollLine);
-        if(status?.Error is {Length:>0})details.Children.Add(Muted(UiErrorDisplay.PresentCloud(status!),11));
+        if(status?.Error is {Length:>0} rawError)
+        {
+            details.Children.Add(Muted(UiErrorDisplay.PresentCloud(status!),11));
+            var technical=Action("Технические подробности ошибки",()=>_=MessageDialog.Info(this,
+                "Технические подробности ошибки",UiErrorDisplay.PresentCloud(status!),
+                diagnostics:(status!.ProblemCode??"UNKNOWN")+": "+rawError),icon:"info");
+            technical.HorizontalAlignment=HorizontalAlignment.Left;
+            details.Children.Add(technical);
+        }
         if(editable is not null && status?.SuggestedAction is {Length:>0} suggestion)
             details.Children.Add(Muted(UiErrorDisplay.Present(suggestion),11));
         Control? actions=null;
@@ -608,7 +616,7 @@ internal sealed partial class ShellWindow : Window
             ?"Выключить синхронизацию":"Включить синхронизацию"));
         if(active)
         {
-            var sync=Action("Синхронизировать",()=>_app.Engine?.Wake(),icon:"refresh");
+            var sync=Action("Синхронизировать",()=>_app.Engine?.RequestSyncNow(),icon:"refresh");
             sync.Name="OverviewSyncNow";
             sync.IsEnabled=!_switchingSync;
             sync.Width=OverviewActionWidth;sync.Height=OverviewActionHeight;
@@ -662,6 +670,25 @@ internal sealed partial class ShellWindow : Window
                 statusCard.Width=width;
         };
         root.Children.Add(statusCard);
+        if(_state is {TopologyDisabled:false,TopologyError:{Length:>0} problem})
+        {
+            var errorBody=Column(8);
+            errorBody.Children.Add(Text(UiErrorDisplay.PresentTopology(problem),13,true,
+                new SolidColorBrush(Color.Parse("#D55561"))));
+            errorBody.Children.Add(Muted("Повторная проверка выполняется автоматически. Ошибка исчезнет после проверки всех настроенных облаков.",12));
+            var retry=Action("Перепроверить топологию",()=>_app.Engine?.RequestTopologyCheck(),icon:"refresh");
+            retry.Name="OverviewRetryTopology";
+            retry.IsEnabled=!_switchingSync && _app.Engine?.Current is not null;
+            errorBody.Children.Add(retry);
+            var technical=Action("Технические подробности ошибки",()=>_=MessageDialog.Info(this,
+                "Проблема топологии",UiErrorDisplay.PresentTopology(problem),diagnostics:problem),icon:"info");
+            technical.HorizontalAlignment=HorizontalAlignment.Left;
+            retry.HorizontalAlignment=HorizontalAlignment.Left;
+            errorBody.Children.Add(technical);
+            var errorCard=Section("Проблема топологии",errorBody);
+            errorCard.MaxWidth=OverviewStatusMaxWidth;
+            root.Children.Add(errorCard);
+        }
 
         var cfg=_app.Engine?.Current;
         var usage=LoadUsageForUi();
@@ -694,8 +721,6 @@ internal sealed partial class ShellWindow : Window
         }
         root.Children.Add(DashboardCards(pcCards));
         root.Children.Add(Muted("Операции — логические вызовы транспорта. Статистика других компьютеров обновляется при их публикации; статус «Зарегистрирован» не означает, что ПК сейчас в сети.",11));
-        if(_state?.TopologyError is {Length:>0} problem)
-            root.Children.Add(Section("Проблема топологии",Text(UiErrorDisplay.Present(problem),13,true)));
         return Wrap(root);
     }
     private static string FormatInterval(int seconds)

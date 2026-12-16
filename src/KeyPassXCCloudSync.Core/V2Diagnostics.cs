@@ -726,6 +726,22 @@ internal static class V2Diagnostics
                            !json.Contains("RefreshCredential",StringComparison.OrdinalIgnoreCase),
                            "Topology carries credential data");
                 });passed++;
+                Check("topology: persisted error recovers without restart or revision change",()=>
+                {
+                    var before=TopologyCoordinator.Load(a)!;
+                    var state=State(a);
+                    state.TopologyError="Unsafe topology observation from Proton: Proton Drive CLI operation failed (exit 1)";
+                    state.TopologyRetryAfterUtc=null;
+                    state.TopologyRefreshNeeded=false;
+                    state.RemoteTopologyRevision=before.Revision;
+                    SyncStorage.SaveState(a.StateFile,state);
+                    TopologyCoordinator.RunAsync(a,new SyncLog(a),CancellationToken.None,
+                        announceKdbxPointer:false).GetAwaiter().GetResult();
+                    Assert(State(a).TopologyError is null && State(a).TopologyRetryAfterUtc is null,
+                        "Successful topology recheck did not clear the old error");
+                    Assert(TopologyCoordinator.Load(a)?.ChangeId==before.ChangeId,
+                        "Rechecking a healthy topology created a new revision");
+                });passed++;
                 Check("topology: paused mode exchanges metadata without any KDBX access",()=>
                 {
                     var remoteRoot=Path.Combine(new Uri(topoCloud.BaseUrl).LocalPath,"vault");

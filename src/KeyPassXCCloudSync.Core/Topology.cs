@@ -428,12 +428,19 @@ internal static class TopologyCoordinator
     {
         var state=SyncStorage.LoadState(cfg.StateFile);
         if(state.TopologyDisabled)return (false,false);
+        var recovering=TopologyRecovery.HasError(state);
+        if(recovering)
+        {
+            if(!force && !TopologyRecovery.Due(state,DateTimeOffset.UtcNow))return(false,false);
+            TopologyRecovery.Delay(state,cfg.RetrySeconds,DateTimeOffset.UtcNow);
+            SyncStorage.SaveState(cfg.StateFile,state);
+        }
         var cache=Load(cfg);
         var joining=cache is null;
         var pendingFile=PendingPath(cfg);
         var pending=File.Exists(pendingFile)
             ?JsonSerializer.Deserialize(File.ReadAllText(pendingFile),TopologyJson.Default.TopologyPending):null;
-        bool need=force || state.TopologyRefreshNeeded || cache is null || pending is not null ||
+        bool need=force || recovering || state.TopologyRefreshNeeded || cache is null || pending is not null ||
             state.RemoteTopologyRevision>(cache?.Revision??0);
         if(!need)return(false,false);
         var seen=new List<(CloudOptions Cloud,TopologyDocument? Document,string? Token,bool CasReady)>();
@@ -471,12 +478,12 @@ internal static class TopologyCoordinator
                 var failure=CloudErrorPolicy.Classify(item.Cloud.Provider,item.Error);
                 if(failure.BlocksPublication)
                     throw new SyncSafetyException("Unsafe topology observation from "+item.Cloud.Name+
-                        ": "+failure.SafeMessage);
+                        ": ["+failure.Code+"] "+failure.SafeMessage);
                 log.Warn("Topology read "+item.Cloud.Name+": "+failure.SafeMessage);
             }
             if(item.Available)seen.Add((item.Cloud,item.Document,item.Token,item.CasReady));
         }
-        if(seen.Count==0)return(false,false);
+        if(seen.Count==0 || recovering && seen.Count!=cfg.Clouds.Count)return(false,false);
         var existing=seen.Where(x=>x.Document is not null).Select(x=>x.Document!).ToArray();
         var remote=existing.Length>0?Choose(existing):null;
         if(cache is not null && remote is not null && cache.TopologyId!=remote.TopologyId)
@@ -514,7 +521,8 @@ internal static class TopologyCoordinator
         Validate(candidate);
         bool changedRemote=remote is null || candidate.ChangeId!=remote.ChangeId;
         int success=0;
-        if(changedRemote || seen.Any(x=>x.Document is null || x.Document.Revision<candidate.Revision))
+        bool writesNeeded=changedRemote || seen.Any(x=>x.Document is null || x.Document.Revision<candidate.Revision);
+        if(writesNeeded)
         {
             var published=await ParallelCloudRunner.RunAsync(seen,async (item,token)=>
             {
@@ -533,7 +541,14 @@ internal static class TopologyCoordinator
             },ct);
             foreach(var result in published)
                 if(result.Error is null)success++;
-                else log.Warn("Topology publish "+result.Cloud.Name+": "+result.Error.Message);
+                else
+                {
+                    var failure=CloudErrorPolicy.Classify(result.Cloud.Provider,result.Error);
+                    log.Warn("Topology publish "+result.Cloud.Name+": ["+failure.Code+"] "+failure.SafeMessage);
+                    if(failure.BlocksPublication)
+                        throw new SyncSafetyException("Unsafe topology publication to "+result.Cloud.Name+
+                            ": ["+failure.Code+"] "+failure.SafeMessage);
+                }
         }
         if(changedRemote && success==0)return(false,false);
         Save(cfg,candidate);
@@ -558,8 +573,14 @@ internal static class TopologyCoordinator
         if(pending is not null && pendingCompleted)File.Delete(pendingFile);
         if(pending?.LeaveAfterPublish==true && pendingCompleted)
         {DisableLocal(cfg,state);return(false,true);}
-        state.TopologyError=null;SyncStorage.SaveState(cfg.StateFile,state);
-        return(Apply(cfg,candidate,joining),false);
+        var reload=Apply(cfg,candidate,joining);
+        if(!recovering || TopologyRecovery.CanClear(cfg.Clouds.Count,seen.Count,!writesNeeded || success==seen.Count))
+        {
+            if(recovering)log.Info("Topology recovery verified all configured clouds");
+            TopologyRecovery.Clear(state);
+        }
+        SyncStorage.SaveState(cfg.StateFile,state);
+        return(reload,false);
     }
     // Idle mode is CONTROL PLANE ONLY. A paused client still joins topology,
     // sees removals/renames and exchanges stats, but it never reads/writes
@@ -634,7 +655,7 @@ internal static class TopologyCoordinator
         SyncStorage.SaveState(cfg.StateFile,state);
         // RunAsync reads/writes ONLY topology.json in idle mode, never a device
         // version pointer. It also honors pending edits and remote removals.
-        var result=await RunAsync(cfg,log,ct,force:changed,announceKdbxPointer:false);
+        var result=await RunAsync(cfg,log,ct,force:force || changed && !TopologyRecovery.HasError(state),announceKdbxPointer:false);
         state=SyncStorage.LoadState(cfg.StateFile);
         var earliest=cfg.Clouds.Where(c=>CloudErrorPolicy.MayAutoScan(state,c.Name,c.CloudId,null))
             .Select(c=>state.NextCloudPollUtc.TryGetValue(c.CloudId,out var d)

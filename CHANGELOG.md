@@ -4,6 +4,19 @@ All notable application and repository changes are recorded here, newest first.
 This is the only release-history document. All other documentation describes
 only the latest application behavior.
 
+## [10.0.2] - 2026-12-16
+
+### Fixed
+
+- Retry failed topology checks without restarting; preserve unresolved errors until
+  all configured replicas are observed and required topology writes succeed.
+- Provide a dedicated manual topology retry and include topology in manual sync.
+- Classify known Proton CLI network, service, rate-limit, authentication and launch
+  failures; keep unrecognized exit failures fail-closed with safe operation details.
+- Show localized causes, recommended actions and technical details next to the
+  global status and on affected cloud cards.
+- Add regression coverage for topology recovery and Proton failure classification.
+
 ## [10.0.1] - 2026-12-13
 
 ### Fixed
