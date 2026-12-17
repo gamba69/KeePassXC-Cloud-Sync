@@ -60,8 +60,9 @@ try {
     Assert-Valid ($core -match 'Changes\.WatchFile' -and $core -match 'Changes\.WatchNetwork' -and
                   $core -match 'RunProtonAsync') 'Core uses file, network and child-process abstractions'
     Assert-Valid ($core -match 'CloudTransportFactory.Create' -and
-                  $core -match 'IConditionalCloudTransport' -and
-                  $core -match 'CloudStoreFactory') 'All production clouds use the pinned NuGet transport'
+                  $core -match 'CloudConnection' -and $core -match 'AtomicServerCompareAndSwap' -and
+                  $core -match 'CloudStoreFactory') 'All production clouds use the managed NuGet connection'
+    Assert-Valid ($core -notmatch '\b(?:GoogleOAuthSession|OpenReadScope|IConditionalCloudTransport|ProtonCliFailure)\b') 'No internal transport APIs or duplicate Proton classifier'
     Assert-Valid (-not (Test-Path './src/KeyPassXCCloudSync.Core/GoogleDriveStore.cs') -and
                   -not (Test-Path './src/KeyPassXCCloudSync.Core/ProtonDriveStore.cs') -and
                   -not (Test-Path './src/KeyPassXCCloudSync.Core/S3Store.cs') -and

@@ -138,8 +138,14 @@ internal static class Program
                 var toolsCli=Path.Combine(toolsFolder,"proton-drive.exe");
                 File.WriteAllText(toolsCli,"");
                 File.WriteAllText(managedCli,"");
-                Check("portable tools directory takes priority over managed CLI",
-                    ProtonCliLocator.Resolve("",appFolder,iniPath,pathFolder,managedCli)==toolsCli);
+                Check("managed Proton CLI takes priority over portable tools directory",
+                    ProtonCliLocator.Resolve("",appFolder,iniPath,pathFolder,managedCli)==managedCli);
+                File.WriteAllText(localCli,"");
+                Check("managed Proton CLI takes priority over CLI beside app",
+                    ProtonCliLocator.Resolve("",appFolder,iniPath,pathFolder,managedCli)==managedCli);
+                Check("explicit Proton CLI path takes priority over all automatic candidates",
+                    ProtonCliLocator.Resolve(manualCli,appFolder,iniPath,pathFolder,managedCli)==manualCli);
+                File.Delete(localCli);
                 File.Delete(toolsCli);
                 Check("managed Proton CLI takes priority over PATH",
                     ProtonCliLocator.Resolve("",appFolder,iniPath,pathFolder,managedCli)==managedCli);
@@ -149,6 +155,10 @@ internal static class Program
                 Check("missing explicit Proton CLI never silently switches to managed or PATH",
                     ProtonCliLocator.Resolve(missingCli,appFolder,iniPath,pathFolder,managedCli)==missingCli);
                 File.Delete(managedCli);
+                File.WriteAllText(toolsCli,"");
+                Check("portable tools directory is used when managed CLI is missing",
+                    ProtonCliLocator.Resolve("",appFolder,iniPath,pathFolder,managedCli)==toolsCli);
+                File.Delete(toolsCli);
                 Check("quoted PATH entries with spaces are supported",
                     ProtonCliLocator.Resolve("",appFolder,iniPath,"\""+pathFolder+"\"",managedCli)==pathCli);
                 Check("no CLI found if portable, managed and PATH are empty",

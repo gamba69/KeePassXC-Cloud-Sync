@@ -29,13 +29,14 @@ try {
     )
     $findings = New-Object 'System.Collections.Generic.List[string]'
     $files = New-Object 'System.Collections.Generic.List[string]'
-    # Allow only these five intentional removals while a package migration
+    # Allow only these intentional removals while a package migration
     # patch is applied but not yet staged. Missing unrelated tracked files
     # must still fail the privacy audit.
     $replacedTransportSources = @(
         'src/KeyPassXCCloudSync.Core/GoogleDriveStore.cs',
         'src/KeyPassXCCloudSync.Core/GoogleOAuth.cs',
         'src/KeyPassXCCloudSync.Core/ProtonDriveStore.cs',
+        'src/KeyPassXCCloudSync.Core/ProtonCliFailure.cs',
         'src/KeyPassXCCloudSync.Core/S3Store.cs',
         'src/KeyPassXCCloudSync.Core/WebDavStore.cs'
     )

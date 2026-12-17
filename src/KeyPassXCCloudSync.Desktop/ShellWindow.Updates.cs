@@ -84,6 +84,7 @@ internal sealed partial class ShellWindow
                 "checking"=>"Проверка Proton CLI…",
                 "current"=>"Proton CLI: актуальная версия",
                 "available"=>"Доступно обновление Proton Drive CLI",
+                "external"=>"Обновите выбранный Proton CLI вручную или выберите автоматический поиск.",
                 "error"=>"Ошибка проверки Proton CLI",
                 _=>"Proton CLI: обновления не проверялись"
             };

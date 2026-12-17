@@ -10,6 +10,9 @@ public sealed class V2Engine(AppOptions settings,SyncLog log,Action<string>? onA
 {
     internal Func<string,string,CancellationToken,Task>? PublicationHookForTests {get;set;}
     internal CloudActivityTracker? LiveActivity {get;set;}
+    // The host opts into cleanup only during a separately scheduled maintenance pass.
+    internal bool AllowCleanup {get;set;}=true;
+    internal Action? MaintenanceStarted {get;set;}
     // Parallel probes stage new immutable versions in separate directories.
     // Only the coordinator may commit them into the shared history/backup tree.
     private string? _probeRoot;
@@ -656,7 +659,13 @@ public sealed class V2Engine(AppOptions settings,SyncLog log,Action<string>? onA
                 state.NextCloudPollUtc[cloud.CloudId]=DateTimeOffset.UtcNow.AddSeconds(cloud.PollSeconds);
             if(outcome.Engine is not null &&
                outcome.Engine.LastMetrics.TryGetValue(cloud.Name,out var measured))
+            {
                 LastMetrics[cloud.Name]=measured;
+                var details=$"V2 scan {cloud.Name}: elapsed={outcome.ElapsedMilliseconds} ms, " +
+                    $"logical operations={measured.Operations}, failed={measured.Failed}";
+                try{if(fullScan)log.Info(details);else log.Debug(details);}
+                catch(IOException){}catch(UnauthorizedAccessException){}
+            }
             if(outcome.Error is not null)
             {
                 // A credential outage is not an integrity violation. Only the
@@ -810,7 +819,8 @@ public sealed class V2Engine(AppOptions settings,SyncLog log,Action<string>? onA
             // Identity/metadata divergence is not an ordinary network timeout:
             // never publish to another replica while a verified incompatible
             // vault or immutable metadata collision is under investigation.
-            if(unsafeReplica)
+            if(unsafeReplica || settings.Clouds.Any(c=>state.Clouds.TryGetValue(c.Name,out var status) &&
+                CloudErrorPolicy.IsSafetyProblem(status)))
             {
                 state.Result="ERROR";
                 state.Error="An incompatible cloud identity or version metadata was detected; publication stopped";
@@ -965,8 +975,27 @@ public sealed class V2Engine(AppOptions settings,SyncLog log,Action<string>? onA
             state.Result=confirmed?"SYNCED":anyConfirmed?"PARTIAL":"ERROR";
             state.Error=confirmed || anyConfirmed?null:"No cloud confirmed the current version";
             if(success>0)state.LastSuccessUtc=DateTimeOffset.UtcNow;
-            if(confirmed && active.Count==settings.Clouds.Count)
-                await CleanupAsync(active,state,ct);
+            if(AllowCleanup && confirmed && active.Count==settings.Clouds.Count &&
+               CleanupWindowDue(settings.Clouds,state,DateTimeOffset.UtcNow) &&
+               CleanupCandidates(state,DateTimeOffset.UtcNow).Length>0)
+            {
+                // Persist the confirmed KDBX result before optional maintenance.
+                // Deletion failures cannot turn a verified synchronization into a failed one.
+                SyncStorage.SaveState(settings.StateFile,state);
+                PublishIntermediateState(state);
+                foreach(var r in active)
+                    if(r.Store is V2MeteredStore meter)meter.SuppressActivity=true;
+                MaintenanceStarted?.Invoke();
+                var clock=System.Diagnostics.Stopwatch.StartNew();
+                try{await CleanupAsync(active,state,ct);}
+                catch(Exception e) when(e is not OperationCanceledException)
+                {log.Warn("Retention maintenance: "+e.Message);}
+                finally
+                {
+                    try{log.Info("Retention maintenance elapsed="+clock.ElapsedMilliseconds+" ms");}
+                    catch(IOException){}catch(UnauthorizedAccessException){}
+                }
+            }
         }
         catch(Exception e) when(e is not OperationCanceledException)
         {
@@ -980,23 +1009,48 @@ public sealed class V2Engine(AppOptions settings,SyncLog log,Action<string>? onA
                 if(!state.V2Totals.TryGetValue(name,out var total))
                     state.V2Totals[name]=total=new V2OperationTotals();
                 total.Add(metrics);
+                var store=active.FirstOrDefault(r=>r.Config.Name==name)?.Store as V2MeteredStore;
+                var details=$"V2 cycle {name}: logical operations={metrics.Operations}, failed={metrics.Failed}, " +
+                    $"delete={metrics.Delete}, operation time={metrics.ElapsedMilliseconds} ms"+
+                    (store is null?"":store.PhysicalMetricsLine());
+                try{if(fullScan)log.Info(details);else log.Debug(details);}
+                catch(IOException){}catch(UnauthorizedAccessException){}
             }
             SyncStorage.SaveState(settings.StateFile,state);
             foreach(var r in active)r.Store.Dispose();
         }
     }
 
-    private async Task CleanupAsync(List<Replica> clouds,AppState state,CancellationToken ct)
+    internal static bool CleanupWindowDue(IEnumerable<CloudOptions> clouds,AppState state,DateTimeOffset now)
     {
-        if(clouds.Count!=settings.Clouds.Count || state.Conflict || _versions.Count<=settings.BackupCopies)return;
-        if(clouds.Any(c=>c.Cursor.LastCleanupUtc is not null &&
-            DateTimeOffset.UtcNow-c.Cursor.LastCleanupUtc<TimeSpan.FromHours(24)))return;
+        var configured=clouds.ToArray();
+        return state.Result=="SYNCED" && !state.ActivationReviewPending && !TopologyRecovery.HasError(state) &&
+            ConfiguredCloudStatuses.AllConfirmedAtLocalHead(configured.Select(c=>c.Name),state) &&
+            configured.All(c=>!state.V2Cursors.TryGetValue(c.CloudId,out var cursor) ||
+                cursor.LastCleanupUtc is null || now-cursor.LastCleanupUtc.Value>=TimeSpan.FromHours(24));
+    }
+
+    internal bool CleanupDue(AppState state,DateTimeOffset now)
+    {
+        if(!CleanupWindowDue(settings.Clouds,state,now) || !Directory.Exists(HistoryDir))return false;
+        ReadLocalVersions(state.VaultId);
+        return CleanupCandidates(state,now).Length>0;
+    }
+
+    private VersionInfo[] CleanupCandidates(AppState state,DateTimeOffset now)
+    {
         var keep=_versions.Values.OrderByDescending(v=>v.CreatedUtc).Take(settings.BackupCopies)
             .Select(v=>v.VersionId).ToHashSet(StringComparer.Ordinal);
         foreach(var v in _versions.Values)
-            if(v.CreatedUtc>=DateTimeOffset.UtcNow.AddDays(-settings.BackupDays))keep.Add(v.VersionId);
+            if(v.CreatedUtc>=now.AddDays(-settings.BackupDays))keep.Add(v.VersionId);
         if(state.LocalVersionId is not null)keep.Add(state.LocalVersionId);
-        foreach(var v in _versions.Values.Where(v=>!keep.Contains(v.VersionId)).ToArray())
+        return _versions.Values.Where(v=>!keep.Contains(v.VersionId)).ToArray();
+    }
+
+    private async Task CleanupAsync(List<Replica> clouds,AppState state,CancellationToken ct)
+    {
+        if(clouds.Count!=settings.Clouds.Count || !CleanupWindowDue(settings.Clouds,state,DateTimeOffset.UtcNow))return;
+        foreach(var v in CleanupCandidates(state,DateTimeOffset.UtcNow))
         {
             ct.ThrowIfCancellationRequested();
             // A partial deletion is retried; do not remove local metadata until all

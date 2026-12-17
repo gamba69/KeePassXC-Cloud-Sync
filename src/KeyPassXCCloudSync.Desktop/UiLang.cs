@@ -8,9 +8,17 @@ internal static class UiLang
 {
     private static readonly Dictionary<string,(string Uk,string En)> Terms = new(StringComparer.Ordinal)
     {
+        ["Обновите выбранный Proton CLI вручную или выберите автоматический поиск."] = ("Оновіть вибраний Proton CLI вручну або виберіть автоматичний пошук.", "Update the selected Proton CLI manually or select automatic discovery."),
+        ["Ожидаемый Google-аккаунт"] = ("Очікуваний обліковий запис Google", "Expected Google account"),
+        ["Укажите адрес Google-аккаунта, который будет проверен при входе."] = ("Вкажіть адресу облікового запису Google, яку буде перевірено під час входу.", "Enter the Google account address to verify at sign-in."),
+        ["Метаданные Google Drive проверяются заново при каждой операции."] = ("Метадані Google Drive перевіряються заново під час кожної операції.", "Google Drive metadata is refreshed for every operation."),
+        ["Диагностика подключения"] = ("Діагностика підключення", "Connection diagnostics"),
+        ["Подключение и облачный каталог проверены"] = ("Підключення та хмарний каталог перевірено", "Connection and cloud directory verified"),
+        ["Proton CLI использует одну общую сессию текущего пользователя Windows."] = ("Proton CLI використовує один спільний сеанс поточного користувача Windows.", "Proton CLI uses one shared session for the current Windows user."),
         ["Резервное копирование на USB"] = ("Резервне копіювання на USB", "USB backup"),
         ["Автоматически копировать KDBX на носитель"] = ("Автоматично копіювати KDBX на носій", "Automatically back up KDBX to the drive"),
         ["Носитель не выбран"] = ("Носій не вибрано", "No drive selected"),
+        ["Обслуживание облачных хранилищ…"] = ("Обслуговування хмарних сховищ…", "Cloud storage maintenance…"),
         ["Папка на носителе"] = ("Папка на носії", "Folder on the drive"),
         ["Выберите папку на резервном носителе"] = ("Виберіть папку на резервному носії", "Choose a folder on the backup drive"),
         ["Выберите доступный локальный диск с серийным номером тома."] = ("Виберіть доступний локальний диск із серійним номером тому.", "Select an accessible local drive with a volume serial number."),

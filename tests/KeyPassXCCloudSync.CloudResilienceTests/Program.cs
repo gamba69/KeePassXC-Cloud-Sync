@@ -11,28 +11,40 @@ static CloudFailure Failure(string provider,Exception ex)
     =>CloudErrorPolicy.Classify(provider,ex);
 static HttpRequestException Http(int status)=>new("synthetic status",null,(HttpStatusCode)status);
 
-foreach(var (diagnostic,code,kind) in new (string,string,CloudFailureKind)[]
+foreach(var (code,kind,action,expectedPublicationBlocked) in new[]
 {
-    ("connection refused","PROTON_NETWORK",CloudFailureKind.Transient),
-    ("HTTP 503","PROTON_SERVICE",CloudFailureKind.Transient),
-    ("HTTP 429","RATE_LIMIT",CloudFailureKind.RateLimited),
-    ("session expired","PROTON_AUTH",CloudFailureKind.Authentication),
-    ("certificate verification failed","PROTON_TLS",CloudFailureKind.Unknown),
-    ("hash mismatch; connection refused","PROTON_INTEGRITY",CloudFailureKind.Safety),
-    ("unexpected error","CLI_FAILED",CloudFailureKind.Unknown),
-    ("","CLI_FAILED",CloudFailureKind.Unknown)
+    ("DNS_FAILURE",CloudApi.CloudFailureKind.Transient,CloudApi.CloudRecoveryAction.CheckNetwork,false),
+    ("AUTH_REFRESH_FAILED",CloudApi.CloudFailureKind.Unknown,CloudApi.CloudRecoveryAction.InspectDiagnostics,true),
+    ("AUTH_REQUIRED",CloudApi.CloudFailureKind.Authentication,CloudApi.CloudRecoveryAction.Authenticate,false),
+    ("TLS_FAILURE",CloudApi.CloudFailureKind.Safety,CloudApi.CloudRecoveryAction.CheckConfiguration,true),
+    ("CLI_FAILED",CloudApi.CloudFailureKind.Unknown,CloudApi.CloudRecoveryAction.InspectDiagnostics,true),
+    ("CLI_MISSING",CloudApi.CloudFailureKind.Configuration,CloudApi.CloudRecoveryAction.UpdateDependency,false),
+    ("CONCURRENT_WRITE",CloudApi.CloudFailureKind.ConcurrentWrite,CloudApi.CloudRecoveryAction.ResolveConflict,true)
 })
 {
-    const string privateData="PRIVATE-TEST-TOKEN";
-    var error=ProtonCliFailure.Exit(1,diagnostic+" "+privateData,["filesystem","list",privateData]);
-    Verify("Proton classification: "+code, error.Code==code && error.Kind==kind &&
-        error.Message.Contains("filesystem list, exit 1",StringComparison.Ordinal) &&
-        !error.Message.Contains(privateData,StringComparison.Ordinal) &&
-        Failure("ProtonDrive",error).BlocksPublication==(kind is CloudFailureKind.Unknown or CloudFailureKind.Safety));
+    var error=new CloudApi.CloudOperationException(new(code,kind,action,"safe diagnostic"));
+    var mapped=Failure("ProtonDrive",error);
+    Verify("Managed issue: "+code,mapped.Code==code && mapped.SafeMessage=="safe diagnostic" &&
+        mapped.SuggestedAction==action.ToString() && mapped.BlocksPublication==expectedPublicationBlocked);
 }
-Verify("Proton launch and timeout classifications",ProtonCliFailure.Launch(2).Code=="PROTON_CLI_MISSING" &&
-    ProtonCliFailure.Launch(5).Kind==CloudFailureKind.Configuration &&
-    ProtonCliFailure.Timeout(60,["filesystem","list"]).Kind==CloudFailureKind.Transient);
+var ambiguous=new CloudApi.CloudOperationException(new("WRITE_OUTCOME_UNKNOWN",CloudApi.CloudFailureKind.Transient,
+    CloudApi.CloudRecoveryAction.VerifyWriteOutcome,"write uncertain",WriteOutcomeUnknown:true));
+Verify("ambiguous write fails closed regardless of underlying category",Failure("ProtonDrive",ambiguous).BlocksPublication);
+var blockedCloud=TestCloud("ProtonDrive","Uncertain");
+var blockedState=new AppState();var blockedStatus=new ReplicaStatus();
+blockedState.Clouds[blockedCloud.Name]=blockedStatus;
+var nowBlocked=DateTimeOffset.UtcNow;
+CloudErrorPolicy.RecordFailure(blockedState,blockedCloud,blockedStatus,ambiguous,60,nowBlocked);
+CloudErrorPolicy.RecordFailure(blockedState,blockedCloud,blockedStatus,Http(503),60,nowBlocked);
+Verify("transient error does not erase uncertain write",blockedStatus.SafetyBlocked && blockedStatus.RecoveryPending);
+CloudErrorPolicy.ResumeAfterLogin(blockedState,blockedCloud.Name,blockedCloud.CloudId,nowBlocked);
+Verify("successful login is not replica verification",blockedStatus.SafetyBlocked);
+CloudErrorPolicy.RecordSuccess(blockedStatus);
+Verify("successful replica verification clears safety marker",!blockedStatus.SafetyBlocked);
+var limited=new CloudApi.CloudOperationException(new("RATE_LIMITED",CloudApi.CloudFailureKind.RateLimited,
+    CloudApi.CloudRecoveryAction.Wait,"rate limited",RetryAfter:TimeSpan.FromMinutes(17)));
+CloudErrorPolicy.RecordFailure(blockedState,blockedCloud,blockedStatus,limited,5,nowBlocked);
+Verify("server retry delay retained",blockedState.NextCloudPollUtc[blockedCloud.CloudId]>=nowBlocked.AddMinutes(17));
 var topologyRetry=new AppState{TopologyError="old failure"};
 var retryNow=DateTimeOffset.UtcNow;
 Verify("persisted topology error without deadline retries",TopologyRecovery.Due(topologyRetry,retryNow));
@@ -45,6 +57,23 @@ Verify("topology retry does not accept partial observations or writes",
 TopologyRecovery.Clear(topologyRetry);
 Verify("verified topology clears error and deadline",topologyRetry.TopologyError is null &&
     topologyRetry.TopologyRetryAfterUtc is null);
+
+var retentionCloud=TestCloud("WebDAV","Retention fixture");
+var retentionState=new AppState{Result="SYNCED",LocalVersionId="retained-head"};
+retentionState.Clouds[retentionCloud.Name]=new ReplicaStatus{State="SYNCED",CurrentVersionId=retentionState.LocalVersionId};
+Verify("retention maintenance allowed only for a confirmed replica",
+    V2Engine.CleanupWindowDue([retentionCloud],retentionState,retryNow));
+retentionState.V2Cursors[retentionCloud.CloudId]=new V2CloudCursor{LastCleanupUtc=retryNow};
+Verify("retention maintenance is limited to daily cycles",
+    !V2Engine.CleanupWindowDue([retentionCloud],retentionState,retryNow.AddHours(23)) &&
+    V2Engine.CleanupWindowDue([retentionCloud],retentionState,retryNow.AddHours(24)));
+retentionState.TopologyError="unresolved";
+Verify("retention maintenance blocked by topology error",
+    !V2Engine.CleanupWindowDue([retentionCloud],retentionState,retryNow.AddHours(24)));
+retentionState.TopologyError=null;
+retentionState.Clouds[retentionCloud.Name].State="BEHIND";
+Verify("retention maintenance blocked by unconfirmed replica",
+    !V2Engine.CleanupWindowDue([retentionCloud],retentionState,retryNow.AddHours(24)));
 
 foreach(var (provider,code,expected) in new (string,int,CloudFailureKind)[]
 {
@@ -71,8 +100,8 @@ foreach(var (provider,error,expected) in new (string,Exception,CloudFailureKind)
     ("GoogleDrive",new TimeoutException(),CloudFailureKind.Transient),
     ("GoogleDrive",new HttpRequestException(),CloudFailureKind.Transient),
     ("WebDAV",new System.Net.Sockets.SocketException(),CloudFailureKind.Transient),
-    ("ProtonDrive",new IOException("Proton Drive CLI exit 1"),CloudFailureKind.Transient),
-    ("ProtonDrive",new FileNotFoundException(),CloudFailureKind.Configuration),
+    ("ProtonDrive",new IOException("Proton Drive CLI exit 1"),CloudFailureKind.Unknown),
+    ("ProtonDrive",new FileNotFoundException(),CloudFailureKind.Unknown),
     ("FileSystemTest",new IOException("synthetic blocked root"),CloudFailureKind.Transient),
     ("FileSystemTestNoCas",new IOException("synthetic blocked root"),CloudFailureKind.Transient),
     ("WebDAV",new IOException("unclassified local staging failure"),CloudFailureKind.Unknown),
@@ -89,36 +118,12 @@ Verify("isolated filesystem outage never blocks peer publication",
 Verify("unclassified production local I/O remains fail closed",
     Failure("S3",new IOException("unclassified local write")).BlocksPublication);
 
-var secret="a-real-token-like-secret-DO-NOT-LOG";
-foreach(var (body,code,kind) in new (string,string,CloudFailureKind)[]
-{
-    ("{\"error\":\"invalid_grant\",\"error_description\":\""+secret+"\"}","OAUTH_INVALID_GRANT",CloudFailureKind.Authentication),
-    ("{\"error\":\"invalid_client\"}","OAUTH_INVALID_CLIENT",CloudFailureKind.Configuration),
-    ("{\"error\":\"unauthorized_client\"}","OAUTH_INVALID_CLIENT",CloudFailureKind.Configuration),
-    ("{\"error\":\"invalid_request\"}","OAUTH_CONFIGURATION",CloudFailureKind.Configuration),
-    ("{\"error\":\"access_denied\"}","OAUTH_ACCESS_DENIED",CloudFailureKind.Authentication),
-    ("{\"error\":\"temporarily_unavailable\"}","OAUTH_TEMPORARY",CloudFailureKind.Transient),
-    ("{\"error\":\"slow_down\"}","RATE_LIMIT",CloudFailureKind.RateLimited),
-    ("{\"error\":\"malformed-secret-"+secret+"\"}","OAUTH_CONFIGURATION",CloudFailureKind.Configuration),
-    ("<not-json>","OAUTH_CONFIGURATION",CloudFailureKind.Configuration)
-})
-{
-    var result=GoogleOAuthFailure.FromResponse(400,body);
-    Verify("OAuth code "+code+" recognized",result.Code==code && result.Kind==kind);
-    Verify("OAuth response never echoed",!result.Message.Contains(secret,StringComparison.Ordinal));
-}
-Verify("OAuth rate status",GoogleOAuthFailure.FromResponse(429,"{}").Kind==CloudFailureKind.RateLimited);
-Verify("OAuth server failure",GoogleOAuthFailure.FromResponse(503,"{}").Kind==CloudFailureKind.Transient);
-Verify("OAuth oversized body fails closed",GoogleOAuthFailure.FromResponse(400,new string('x',9000)).Code=="OAUTH_CONFIGURATION");
-
-// Exercise the package's actual refresh-token flow over an isolated HTTP handler.
-// The host supplies synthetic secrets; no browser, real account or OS store is touched.
+// Exercise the public managed connection using a fake HTTP handler only.
 var oauthOptions=new CloudApi.CloudConnectionOptions
 {
     Provider=CloudApi.CloudProvider.GoogleDrive,GoogleClientId="synthetic-client",
     GoogleRefreshTokenTarget="test/refresh",GoogleExpectedAccount="test@example.invalid"
 };
-var oauthServices=new CloudApi.CloudTransportServices{Secrets=new OAuthSecrets()};
 foreach(var (code,body,kind) in new[]
 {
     (HttpStatusCode.BadRequest,"""{"error":"invalid_grant"}""",CloudFailureKind.Authentication),
@@ -127,27 +132,22 @@ foreach(var (code,body,kind) in new[]
     (HttpStatusCode.ServiceUnavailable,"{}",CloudFailureKind.Transient)
 })
 {
-    using var fakeClient=new HttpClient(new OAuthHttpHandler(code,body));
-    var oauth=new CloudApi.GoogleOAuthSession(oauthOptions,oauthServices,fakeClient);
-    try
-    {
-        _=await oauth.AccessTokenAsync(CancellationToken.None);
-        Verify("Package OAuth HTTP exchange must reject "+code,false);
-    }
-    catch(CloudApi.CloudTransportException exception)
-    {
-        var mapped=CloudStoreFactory.Convert(exception);
-        Verify("Package OAuth HTTP exchange classifies "+code,mapped.Kind==kind);
-        Verify("Package OAuth response never reveals the synthetic refresh token",
-            !mapped.Message.Contains("SYNTHETIC_ONLY",StringComparison.Ordinal));
-    }
+    await using var connection=CloudApi.CloudTransportFactory.Create(oauthOptions,
+        new CloudApi.CloudTransportServices{Secrets=new OAuthSecrets(),HttpHandler=new OAuthHttpHandler(code,body)},
+        new CloudApi.CloudExecutionPolicy{MaxReadAttempts=1});
+    var status=await connection.CheckAsync();
+    Verify("Managed OAuth exchange rejects "+code,status.Issue is not null);
+    var mapped=CloudStoreFactory.Convert(new CloudApi.CloudOperationException(status.Issue!));
+    Verify("Managed OAuth classification "+code,mapped.Kind==kind);
+    Verify("Managed OAuth diagnostics do not expose token",!mapped.Message.Contains("SYNTHETIC_ONLY",StringComparison.Ordinal));
 }
-using(var fakeClient=new HttpClient(new OAuthHttpHandler(HttpStatusCode.OK,
-    """{"access_token":"FAKE","expires_in":3600}""")))
+await using(var connection=CloudApi.CloudTransportFactory.Create(oauthOptions,
+    new CloudApi.CloudTransportServices{Secrets=new OAuthSecrets(),HttpHandler=new OAuthHttpHandler(HttpStatusCode.OK,
+        """{"access_token":"FAKE","expires_in":3600}""")}))
 {
-    var oauth=new CloudApi.GoogleOAuthSession(oauthOptions,oauthServices,fakeClient);
-    Verify("Package OAuth refresh verifies account and returns access token",
-        await oauth.AccessTokenAsync(CancellationToken.None)=="FAKE");
+    var status=await connection.CheckAsync();
+    Verify("Managed OAuth refresh verifies account",status.Availability==CloudApi.CloudAvailability.Available &&
+        status.Authentication==CloudApi.CloudAuthenticationState.Authenticated);
 }
 Verify("Package concurrent writes block publication",
     CloudStoreFactory.Convert(new CloudApi.CloudTransportException(
@@ -384,7 +384,7 @@ var state=new AppState();
 var replica=new ReplicaStatus();
 var cloud=TestCloud("GoogleDrive","Google");
 state.Clouds[cloud.Name]=replica;
-var expired=GoogleOAuthFailure.FromResponse(400,"{\"error\":\"invalid_grant\"}");
+var expired=expiredOauth();
 Verify("first invalid grant is not global safety",!CloudErrorPolicy.RecordFailure(state,cloud,replica,expired,60,utc));
 Verify("invalid grant pauses polling",replica.State=="AUTH_ERROR" && replica.RetryPaused &&
     state.NextCloudPollUtc[cloud.CloudId]==DateTimeOffset.MaxValue && replica.ConsecutiveFailures==1);
@@ -490,7 +490,8 @@ using(var scheduler=new IndependentCloudScheduler(new[]{"google","webdav"},
 Console.WriteLine("[SUMMARY] CloudResilienceTests completed.");
 
 static CloudTransportException expiredOauth()
-    =>GoogleOAuthFailure.FromResponse(400,"""{"error":"invalid_grant"}""");
+    =>CloudStoreFactory.Convert(new CloudApi.CloudOperationException(new("AUTH_REQUIRED",
+        CloudApi.CloudFailureKind.Authentication,CloudApi.CloudRecoveryAction.Authenticate,"sign in again")));
 
 static CloudOptions TestCloud(string provider,string name)
 {
@@ -519,6 +520,9 @@ internal sealed class OAuthHttpHandler(HttpStatusCode status,string responseBody
            request.RequestUri?.AbsoluteUri=="https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)")
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK){
                 Content=new StringContent("""{"user":{"emailAddress":"test@example.invalid"}}""")});
+        if(request.Method==HttpMethod.Get && request.RequestUri?.Host=="www.googleapis.com" &&
+            request.RequestUri.AbsolutePath=="/drive/v3/files")
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent("""{"files":[]}""")});
         if(request.Method!=HttpMethod.Post ||
            request.RequestUri?.AbsoluteUri!="https://oauth2.googleapis.com/token")
             throw new InvalidOperationException("OAuth test sent a request to an unexpected endpoint");

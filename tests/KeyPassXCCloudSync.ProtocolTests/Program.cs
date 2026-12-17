@@ -269,30 +269,33 @@ internal static class Program
             };
             // A rejected probe is immediately unauthenticated. LoginAsync intentionally
             // retries it for up to two minutes, so test the probe without that wait.
-            using(var authProbe=KeePassXC.CloudTransport.CloudTransportFactory.Create(
+            var authProbe=KeePassXC.CloudTransport.CloudTransportFactory.Create(
                 new KeePassXC.CloudTransport.CloudConnectionOptions
                 {
                     Provider=KeePassXC.CloudTransport.CloudProvider.ProtonDrive,
-                    ProtonCliExecutable=_testProtonBinary,
+                    ProtonCliExecutable=_testProtonBinary,ProtonAllowSharedSession=true,
                     Timeout=TimeSpan.FromSeconds(37)
-                },CloudStoreFactory.Services(null,new LoginProcess(true),authFailure)))
+                },CloudStoreFactory.Services(null,new LoginProcess(true),authFailure));
+            try
             {
-                if(authProbe.CheckConnectionAsync(CancellationToken.None).GetAwaiter().GetResult())
+                var status=authProbe.CheckAsync(CancellationToken.None).GetAwaiter().GetResult();
+                if(status.Authentication!=KeePassXC.CloudTransport.CloudAuthenticationState.AuthenticationRequired)
                     throw new Exception("Proton authentication rejection must not confirm a session");
             }
+            finally{authProbe.DisposeAsync().AsTask().GetAwaiter().GetResult();}
             try
             {
                 _=Login(new LoginProcess(true),new LoginCli{Output="not json"});
                 throw new Exception("Malformed Proton listing was accepted");
             }
-            catch(System.Text.Json.JsonException){}
+            catch(CloudTransportException e) when(e.Kind is CloudFailureKind.Safety or CloudFailureKind.Unknown){}
             try
             {
                 _=Login(new LoginProcess(true),new LoginCli{
                     Failure=new IOException("Temporary connection failure")});
                 throw new Exception("Transient Proton failure was concealed");
             }
-            catch(IOException){}
+            catch(CloudTransportException e) when(e.Kind==CloudFailureKind.Unknown){}
             if(ProtonCliMaintenance.TryBeginUpdate() is not { } update)
                 throw new Exception("Proton login failed to release the package's CLI lease");
             update.Dispose();

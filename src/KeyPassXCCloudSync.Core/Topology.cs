@@ -174,7 +174,8 @@ internal static class TopologyCoordinator
     {
         "S3" or "CloudflareR2" or "WebDAV"=>PlatformServices.Current.Secrets.Exists(c.CredentialTarget),
         "GoogleDrive"=>PlatformServices.Current.Secrets.Exists(c.RefreshCredential),
-        "ProtonDrive"=>File.Exists(PlatformServices.Current.Paths.ResolveProtonExecutable(c.Executable)),
+        // CLI availability and session validity are different managed issues.
+        "ProtonDrive"=>true,
         "FileSystemTest" or "FileSystemTestNoCas"=>Environment.GetEnvironmentVariable("KPS_ENABLE_TEST_STORE")=="1",
         _=>false
     };
@@ -648,7 +649,7 @@ internal static class TopologyCoordinator
                 state.V2Cursors.TryGetValue(cloud.CloudId,out var cursor);
                 if(probe.Revision?.StartsWith("unknown-",StringComparison.Ordinal)==true ||
                    probe.Revision!=cursor?.TopologyRevisionToken)changed=true;
-                status.State="TOPOLOGY_OK";CloudErrorPolicy.RecordSuccess(status);
+                status.State="TOPOLOGY_OK";CloudErrorPolicy.RecordSuccess(status,verifiedReplica:false);
             }
         }
         if(changed)state.TopologyRefreshNeeded=true;

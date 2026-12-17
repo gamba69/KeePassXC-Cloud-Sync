@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using KeePassXC.CloudTransport;
 using PackageException=KeePassXC.CloudTransport.CloudTransportException;
+using PackageOperationException=KeePassXC.CloudTransport.CloudOperationException;
 
 namespace KeyPassXCCloudSync;
 
@@ -55,7 +56,7 @@ internal sealed record PreflightObject(string Path,DateTimeOffset ModifiedUtc,lo
 internal sealed class PreflightReadSession : IDisposable
 {
     private readonly CloudOptions _cloud;
-    private readonly CloudReadScope? _scope;
+    private readonly CloudConnection? _scope;
     private readonly IRemoteStore? _testStore;
     private readonly PreflightContentCache _cache;
     private readonly List<(PreflightObject Item,byte[] Bytes)> _pendingJson=[];
@@ -69,22 +70,18 @@ internal sealed class PreflightReadSession : IDisposable
     {
         _cloud=cloud;_cache=cache;
         if(cloud.Provider is "FileSystemTest" or "FileSystemTestNoCas")_testStore=engine.CreateStore(cloud);
-        else
-        {
-            try{_scope=CloudTransportFactory.OpenReadScope(CloudStoreFactory.Options(cfg,cloud),CloudStoreFactory.Services());}
-            catch(PackageException e){throw CloudStoreFactory.Convert(e);}
-            catch(CloudSafetyException e){throw CloudStoreFactory.Convert(e);}
-        }
+        else _scope=CloudStoreFactory.Connect(cfg,cloud);
     }
     private static async Task<T> Guard<T>(Func<Task<T>> action)
     {
         try{return await action().ConfigureAwait(false);}
+        catch(PackageOperationException e){throw CloudStoreFactory.Convert(e);}
         catch(PackageException e){throw CloudStoreFactory.Convert(e);}
         catch(CloudSafetyException e){throw CloudStoreFactory.Convert(e);}
     }
     private PreflightObject ConvertInfo(CloudObjectInfo item)
     {
-        var strong=CloudReadScope.IsStrongRevision(_scope!.Provider,item.Revision);
+        var strong=_scope!.IsStrongRevision(item.Revision);
         return new(item.Path,item.ModifiedUtc,item.Size,strong?item.Revision:null,strong);
     }
     private PreflightObject Mutable(PreflightObject item)
@@ -218,7 +215,8 @@ internal sealed class PreflightReadSession : IDisposable
         return JsonSerializer.Deserialize(span,type)??throw new SyncSafetyException("Empty remote metadata");
     }
 
-    internal void Refresh()=>_scope?.Refresh();
+    // Every managed logical read starts a fresh observation. No public refresh is needed.
+    internal void Refresh(){}
     internal static bool SameInventory(IEnumerable<PreflightObject> first,IEnumerable<PreflightObject> second)
         =>first.OrderBy(x=>x.Path,StringComparer.Ordinal).SequenceEqual(second.OrderBy(x=>x.Path,StringComparer.Ordinal));
     internal void CommitVerifiedContent()
@@ -232,5 +230,9 @@ internal sealed class PreflightReadSession : IDisposable
         var m=_scope?.Metrics;
         return m is null?"":$"{_cloud.Name}: HTTP={m.HttpRequests}, CLI={m.CliInvocations}, cache hits={m.CacheHits}, reused content={_reused}, downloaded={m.DownloadedPayloadBytes} B, elapsed={_clock.ElapsedMilliseconds} ms.";
     }
-    public void Dispose(){_scope?.Dispose();_testStore?.Dispose();}
+    public void Dispose()
+    {
+        try{if(_scope is not null)_scope.DisposeAsync().AsTask().GetAwaiter().GetResult();}
+        finally{_testStore?.Dispose();}
+    }
 }

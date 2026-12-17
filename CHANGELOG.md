@@ -4,6 +4,59 @@ All notable application and repository changes are recorded here, newest first.
 This is the only release-history document. All other documentation describes
 only the latest application behavior.
 
+## [11.0.5] - 2026-12-17
+
+### Fixed
+
+- Use CloudTransport 2.0.5 idempotent single-file deletion for retained history cleanup.
+- Defer retention maintenance until an idle post-startup cycle; require fresh observations of every replica before deleting.
+- Keep cleanup activity separate from synchronization status and retain local history until all replicas confirm removal.
+- Log scan and reconciliation durations and logical request counts; include physical transport counters when available.
+
+## [11.0.4] - 2026-12-17
+
+### Fixed
+
+- Align Windows UI smoke tests with managed Proton CLI discovery priority;
+  verify portable fallback and explicit-path precedence.
+
+## [11.0.3] - 2026-12-17
+
+### Fixed
+
+- Align Proton CLI maintenance tests with the CloudTransport 2.0.4 fail-fast
+  lease contract; verify exclusive replacement, transient rejection and recovery.
+
+## [11.0.2] - 2026-12-17
+
+### Fixed
+
+- Resolve the conflicting local variable name in CloudResilienceTests (CS0136),
+  preserving all managed transport error and publication safety assertions.
+
+## [11.0.1] - 2026-12-17
+
+### Fixed
+
+- Allow the explicitly removed Proton CLI classifier in the privacy audit when
+  the transport patch is applied but not yet staged. Other missing sources still fail.
+- Use a reserved-domain Google account placeholder rather than a potentially real email address.
+
+## [11.0.0] - 2026-12-17
+
+### Changed
+
+- Use KeePassXC.CloudTransport 2.0.4 managed connections for production object I/O,
+  authentication, read batches, revisions, CLI execution and read-only diagnostics.
+- Preserve remote keys, topology identities, version graphs, and existing local credentials.
+- Consume structured failure codes, recovery actions, retry delays and ambiguous-write status.
+- Delegate managed Proton CLI installation and version inspection to the library; retain
+  explicit external executable selection and the official release-digest lookup.
+- Require the expected Google account address for new sign-ins because the managed
+  login result no longer exposes the verified account address.
+- Keep activation observations fresh and never acknowledge an unverified ambiguous write.
+- Extend isolated contract and recovery regression tests.
+
 ## [10.0.2] - 2026-12-16
 
 ### Fixed

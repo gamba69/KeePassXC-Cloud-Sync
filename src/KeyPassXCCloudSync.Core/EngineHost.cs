@@ -19,6 +19,8 @@ internal sealed class EngineHost : IDisposable
     private bool _disposed;
     private int _forceNext=1;
     private int _forceTopology=1;
+    // Under Gate: defer daily retention maintenance, never the initial sync.
+    private DateTimeOffset _cleanupCheckAfterUtc=DateTimeOffset.UtcNow.AddMinutes(2);
     private readonly CloudRequestMailbox _cloudRequests=new();
     private IndependentCloudScheduler? _cloudScheduler;
     private Task? _worker;
@@ -153,6 +155,7 @@ internal sealed class EngineHost : IDisposable
         _cloudScheduler=null;
         try{_statisticsCancel?.Cancel();}catch(ObjectDisposedException){}
         _cfg=cfg;
+        _cleanupCheckAfterUtc=DateTimeOffset.UtcNow.AddMinutes(2);
         _cloudRequests.Clear();
         Activity.Clear();
         // A settings Save may rotate credentials at the SAME OS secret target.
@@ -304,7 +307,7 @@ internal sealed class EngineHost : IDisposable
                 onActivity:detail=>ReportProgress("SYNC",detail+"…"),
                 onProgress:detail=>ReportProgress("CHECK",detail),
                 onScanCommitted:intermediate=>Updated?.Invoke(intermediate))
-                {LiveActivity=Activity};
+                {LiveActivity=Activity,AllowCleanup=false};
             await reconcile.RunPreparedAsync(ct,false,
                 new HashSet<string>(StringComparer.Ordinal){cloud.CloudId},
                 new Dictionary<string,V2Engine.ScanOutcome>(StringComparer.Ordinal)
@@ -459,12 +462,27 @@ internal sealed class EngineHost : IDisposable
                     {
                         var forceAll=Interlocked.Exchange(ref _forceNext,0)!=0;
                         var requested=TakeCloudRequests();
-                        if(forceAll || requested.Count>0 || _cloudScheduler is null)
+                        // Maintenance is a separate low-priority cycle. Use the same
+                        // coordinator and Gate so cleanup cannot race KDBX publication.
+                        // Do not run it at startup or in response to a manual sync.
+                        var maintenance=false;
+                        var now=DateTimeOffset.UtcNow;
+                        if(!forceAll && requested.Count==0 && _cloudScheduler is not null &&
+                           !HasPendingWork && !Activity.AnyActive &&
+                           _statisticsJob is not {IsCompleted:false} &&
+                           Volatile.Read(ref _activationInProgress)==0 && now>=_cleanupCheckAfterUtc)
+                        {
+                            _cleanupCheckAfterUtc=now.AddMinutes(5);
+                            var snapshot=SyncStorage.LoadState(cfg.StateFile);
+                            maintenance=new V2Engine(cfg,log).CleanupDue(snapshot,now);
+                        }
+                        if(forceAll || requested.Count>0 || _cloudScheduler is null || maintenance)
                         {
                             var engine=new V2Engine(cfg,log,OnActivity,OnProgress,
                                 onScanCommitted:intermediate=>Updated?.Invoke(intermediate))
-                                {LiveActivity=Activity};
-                            await engine.RunOnceAsync(_stop.Token,forceAll,requested);
+                                {LiveActivity=Activity,AllowCleanup=maintenance,
+                                 MaintenanceStarted=()=>ReportProgress("MAINTENANCE","Обслуживание облачных хранилищ…")};
+                            await engine.RunOnceAsync(_stop.Token,forceAll || maintenance,requested);
                         }
                         EnsureCloudScheduler(cfg);
                         try

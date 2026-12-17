@@ -26,7 +26,7 @@ internal static class PreflightAvailability
     internal static bool ShouldSkipPaused(ReplicaStatus? status)
         =>status is {RetryPaused:true} &&
             status.State is ("NEEDS_AUTH" or "AUTH_ERROR" or "ERROR") &&
-            status.ProblemCode is not ("SAFETY" or "UNKNOWN");
+            !CloudErrorPolicy.IsSafetyProblem(status);
 
     internal static TimeSpan CloudBudget(CloudOptions cloud)
         =>TimeSpan.FromSeconds(Math.Clamp((long)Math.Max(15,cloud.TimeoutSeconds)*6,15,90));
@@ -36,13 +36,11 @@ internal static class PreflightAvailability
         // A replica whose bytes or ancestry cannot be trusted must NEVER be
         // treated as merely unreachable during startup validation.
         if(error is SyncSafetyException)return false;
-        if(error is CloudTransportException or HttpRequestException or TimeoutException or
-           System.Net.Sockets.SocketException)
+        if(error is CloudTransportException or KeePassXC.CloudTransport.CloudOperationException or
+           HttpRequestException or TimeoutException or System.Net.Sockets.SocketException)
             return !CloudErrorPolicy.Classify(cloud.Provider,error).BlocksPublication;
-        // The official Proton CLI emits a sanitized process failure; unrelated
-        // local filesystem exceptions are not automatically transport errors.
-        return cloud.Provider=="ProtonDrive" && error is IOException &&
-            error.Message.StartsWith("Proton Drive CLI",StringComparison.Ordinal);
+        // Unclassified local I/O is not evidence of a temporary cloud outage.
+        return false;
     }
 }
 internal static class SyncPreflight
@@ -245,7 +243,7 @@ internal static class SyncPreflight
                 state.Clouds.TryGetValue(cloud.Name,out var status);
                 if(approvedExclusions?.Contains(cloud.CloudId)==true)
                 {
-                    if(status?.ProblemCode is "SAFETY" or "UNKNOWN")
+                    if(CloudErrorPolicy.IsSafetyProblem(status))
                         throw new SyncSafetyException("Непроверенное облако имеет ошибку безопасности: "+cloud.Name);
                     progress?.Report((cloud.CloudId,"Не проверено"));
                     return CloudInspection.Skipped(cloud,"Не входит в подтверждённый набор облаков; требуется отдельная проверка.");
@@ -259,7 +257,7 @@ internal static class SyncPreflight
                 try
                 {
                     var result=await InspectCloudCore(cloud,token);
-                    if(result.Unavailable is not null && status?.ProblemCode is ("SAFETY" or "UNKNOWN"))
+                    if(result.Unavailable is not null && CloudErrorPolicy.IsSafetyProblem(status))
                         throw new SyncSafetyException("Не удалось повторно проверить облако с ошибкой безопасности: "+cloud.Name);
                     progress?.Report((cloud.CloudId,result.Unavailable is null?"Проверено":"Не проверено"));
                     return result;

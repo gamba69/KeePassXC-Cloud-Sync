@@ -171,7 +171,7 @@ internal sealed class MessageDialog : Window
 internal sealed class CloudDialog : Window
 {
     private readonly CloudDraft _draft;
-    private readonly TextBox _name,_remote,_account,_clientId,_secret,_url,_user,_password,_executable,_timeout,_folderCache,_s3Endpoint,_s3Bucket,_s3Region,_s3Id,_s3Secret,_poll;
+    private readonly TextBox _name,_remote,_account,_clientId,_secret,_url,_user,_password,_executable,_timeout,_s3Endpoint,_s3Bucket,_s3Region,_s3Id,_s3Secret,_poll;
     private readonly StackPanel _google,_webdav,_proton,_s3;
     private readonly Func<Task<bool>>? _persistManagedChoice;
     private readonly bool _initiallyConfiguredExecutable;
@@ -213,9 +213,9 @@ internal sealed class CloudDialog : Window
         form.Children.Add(UiKit.Field("Каталог в облаке",_remote));
         _google=UiKit.Stack(11);
         _google.Children.Add(UiKit.Text("Авторизация выполняется через браузер. Для каждого Google-аккаунта создаётся отдельное подключение.",13));
-        _account=UiKit.Input(_draft.Account,"Заполнится после входа");
-        _account.IsReadOnly=true;
-        _google.Children.Add(UiKit.Field("Подтверждённый аккаунт",_account));
+        _account=UiKit.Input(_draft.Account,"name@example.invalid");
+        _account.IsReadOnly=_draft.Account.Length>0 && PlatformServices.Current.Secrets.Exists(_draft.RefreshTarget);
+        _google.Children.Add(UiKit.Field("Ожидаемый Google-аккаунт",_account));
         _clientId=UiKit.Input(_draft.ClientId,"Необязательно для официальной сборки");
         _google.Children.Add(UiKit.Field("Собственный OAuth Client ID (дополнительно)",_clientId));
         _secret=UiKit.Input("","Секрет Desktop OAuth-клиента, если указан свой ID");
@@ -231,6 +231,7 @@ internal sealed class CloudDialog : Window
         _password.PasswordChar='●';_webdav.Children.Add(UiKit.Field("Пароль приложения",_password));
         form.Children.Add(_webdav);
         _proton=UiKit.Stack(11);
+        _proton.Children.Add(UiKit.Text("Proton CLI использует одну общую сессию текущего пользователя Windows.",13));
         var detectedCli=PlatformServices.Current.Paths.ResolveProtonExecutable("",configPath);
         _executable=UiKit.Input(_draft.Executable,detectedCli.Length>0
             ?UiLang.T("Автоматически: ")+detectedCli:"Автоматически: рядом с программой, затем PATH");
@@ -263,8 +264,7 @@ internal sealed class CloudDialog : Window
         _s3Secret.PasswordChar='●';
         _s3.Children.Add(UiKit.Field("Secret Access Key",_s3Secret));
         form.Children.Add(_s3);
-        _folderCache=UiKit.Input(_draft.GoogleFolderCacheSeconds.ToString(),"10");
-        _google.Children.Add(UiKit.Field("Кэш каталогов Google Drive, секунд (0 — отключить)",_folderCache));
+        _google.Children.Add(UiKit.Text("Метаданные Google Drive проверяются заново при каждой операции.",13));
         _poll=UiKit.Input(_draft.Poll.ToString(),"60");
         form.Children.Add(UiKit.Field("Проверять изменения каждые, секунд",_poll));
         _timeout=UiKit.Input(_draft.Timeout.ToString(),"120");
@@ -288,9 +288,11 @@ internal sealed class CloudDialog : Window
                 _draft.Name=name;_draft.Remote=_remote.Text?.Trim()??"";_draft.Timeout=timeout;_draft.Poll=poll;
                 if(_draft.Provider=="GoogleDrive")
                 {
-                    if(!int.TryParse(_folderCache.Text,out var cacheSeconds)||cacheSeconds<0||cacheSeconds>60)
-                        throw new ArgumentException("Кэш каталогов: от 0 до 60 секунд; 0 отключает кэш.");
-                    _draft.GoogleFolderCacheSeconds=cacheSeconds;
+                    var account=_account.Text?.Trim()??"";
+                    if(!System.Net.Mail.MailAddress.TryCreate(account,out var email) ||
+                        !string.Equals(email.Address,account,StringComparison.OrdinalIgnoreCase))
+                        throw new ArgumentException(UiLang.T("Укажите адрес Google-аккаунта, который будет проверен при входе."));
+                    _draft.Account=account;
                     _draft.ClientId=_clientId.Text?.Trim()??"";_draft.GoogleSecret=_secret.Text??"";
                     if(_draft.ClientId.Length>0 && _draft.GoogleSecret.Length>0 && _draft.SecretTarget.Length==0)
                         _draft.SecretTarget="KeePassSync/Google/"+Guid.NewGuid().ToString("N")+"/client-secret";

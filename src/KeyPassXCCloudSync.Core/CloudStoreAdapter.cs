@@ -1,6 +1,7 @@
 using KeePassXC.CloudTransport;
 using PackageFailure = KeePassXC.CloudTransport.CloudFailureKind;
 using PackageException = KeePassXC.CloudTransport.CloudTransportException;
+using PackageOperationException = KeePassXC.CloudTransport.CloudOperationException;
 
 namespace KeyPassXCCloudSync;
 
@@ -20,6 +21,9 @@ internal static class CloudStoreFactory
             "CloudflareR2" => CloudProvider.CloudflareR2,
             _ => throw new NotSupportedException("Not a production cloud provider: "+cloud.Provider)
         };
+        if(provider==CloudProvider.GoogleDrive && string.IsNullOrWhiteSpace(c.GoogleAccountLabel))
+            throw new CloudTransportException("GOOGLE_ACCOUNT_REQUIRED",CloudFailureKind.Configuration,
+                "Set the expected Google account address before signing in");
         return new CloudConnectionOptions
         {
             Provider=provider,
@@ -40,9 +44,19 @@ internal static class CloudStoreFactory
             GoogleRefreshTokenTarget=c.GoogleRefreshCredential,
             GoogleExpectedAccount=string.IsNullOrWhiteSpace(c.GoogleAccountLabel)
                 ?null:c.GoogleAccountLabel,
-            GoogleFolderCacheSeconds=c.GoogleFolderCacheSeconds,
-            ProtonCliExecutable=c.ProtonExecutable
+            // Managed observations own their cache; no cross-operation TTL cache.
+            GoogleFolderCacheSeconds=0,
+            ProtonCliExecutable=string.IsNullOrWhiteSpace(c.ProtonExecutable)?null:c.ProtonExecutable,
+            ProtonAllowSharedSession=provider==CloudProvider.ProtonDrive,
+            ProtonDataDirectory=provider==CloudProvider.ProtonDrive?ProtonDataDirectory(settings,cloud):null
         };
+    }
+
+    internal static string ProtonDataDirectory(AppOptions settings,CloudOptions cloud)
+    {
+        if(!Guid.TryParseExact(cloud.CloudId,"N",out var id))
+            throw new SyncSafetyException("Invalid cloud identifier for local CLI data directory");
+        return Path.GetFullPath(Path.Combine(settings.DataDirectory,"transport","proton",id.ToString("N")));
     }
 
     internal static CloudTransportServices Services(Action<string>? progress=null,
@@ -53,46 +67,46 @@ internal static class CloudStoreFactory
         {
             Secrets=new SecretBridge(host.Secrets),
             Browser=new BrowserBridge(host.Browser),
-            Cli=new CliBridge(cli??host.Cli),
-            ProtonLogin=new ProtonLoginBridge(processes??host.Processes),
+            // Production always uses the package's runner, session lock and log classifier.
+            // Explicit injection is only for deterministic isolated tests.
+            Cli=cli is null?null:new CliBridge(cli),
+            ProtonLogin=processes is null?null:new ProtonLoginBridge(processes),
             Events=progress is null?null:message=>progress(message.Stage)
         };
     }
 
+    internal static CloudConnection Connect(AppOptions settings,CloudOptions cloud,Action<string>? progress=null)
+        =>CloudTransportFactory.Create(Options(settings,cloud),Services(progress));
+
     internal static IRemoteStore Create(AppOptions settings,CloudOptions cloud,Action<string>? progress=null)
     {
-        try
-        {
-            var transport=CloudTransportFactory.Create(Options(settings,cloud),Services(progress));
-            // This interface is optional: no client-side HEAD-then-PUT emulation.
-            return transport is IConditionalCloudTransport conditional &&
-                transport.Capabilities.AtomicServerCompareAndSwap
-                ?new ConditionalCloudStoreAdapter(transport,conditional)
-                :new CloudStoreAdapter(transport);
-        }
-        catch(PackageException e){throw Convert(e);}
-        catch(CloudSafetyException e){throw Convert(e);}
+        var transport=Connect(settings,cloud,progress);
+        // Do not emulate server CAS with client-side preflight checks.
+        return transport.Capabilities.AtomicServerCompareAndSwap
+            ?new ConditionalCloudStoreAdapter(transport)
+            :new CloudStoreAdapter(transport);
     }
 
     internal static async Task<string> LoginGoogleAsync(AppOptions settings,CloudOptions cloud,
         string language,bool darkTheme,CancellationToken ct)
     {
         var options=Options(settings,cloud);
-        using var http=new HttpClient{Timeout=options.Timeout};
-        // The package owns the loopback listener, OAuth state, token exchange and
-        // response headers. The host supplies only its static result-page markup.
         var services=Services() with
         {
             GoogleOAuthCallbackPages=GoogleOAuthCallbackPage.Create(language,darkTheme)
         };
-        try{return await new GoogleOAuthSession(options,services,http).LoginAsync(ct);}
-        catch(PackageException e){throw Convert(e);}
-        catch(CloudSafetyException e){throw Convert(e);}
+        await using var connection=CloudTransportFactory.Create(options,services);
+        var status=await connection.LoginAsync(ct).ConfigureAwait(false);
+        RequireAuthenticated(status);
+        // 2.x verifies the expected address but intentionally returns only status.
+        return options.GoogleExpectedAccount!;
     }
 
-    internal static Task<bool> LoginProtonAsync(string executable,int seconds,CancellationToken ct)
-        =>LoginProtonAsync(executable,seconds,PlatformServices.Current.Processes,
-            PlatformServices.Current.Cli,ct);
+    internal static async Task<bool> LoginProtonAsync(AppOptions settings,CloudOptions cloud,CancellationToken ct)
+    {
+        await using var connection=Connect(settings,cloud);
+        return await ConfirmLoginAsync(connection,ct).ConfigureAwait(false);
+    }
 
     internal static async Task<bool> LoginProtonAsync(string executable,int seconds,
         IPlatformProcessLauncher processes,IPlatformCliRunner cli,CancellationToken ct)
@@ -100,36 +114,62 @@ internal static class CloudStoreFactory
         var options=new CloudConnectionOptions
         {
             Provider=CloudProvider.ProtonDrive,ProtonCliExecutable=executable,
-            Timeout=TimeSpan.FromSeconds(seconds),RemotePrefix=""
+            ProtonAllowSharedSession=true,Timeout=TimeSpan.FromSeconds(seconds),RemotePrefix=""
         };
-        try
-        {
-            using var transport=CloudTransportFactory.Create(options,Services(null,processes,cli));
-            return await ((ICloudAuthentication)transport).LoginAsync(ct);
-        }
-        catch(PackageException e){throw Convert(e);}
-        catch(CloudSafetyException e){throw Convert(e);}
+        await using var connection=CloudTransportFactory.Create(options,Services(null,processes,cli));
+        return await ConfirmLoginAsync(connection,ct).ConfigureAwait(false);
     }
 
-    internal static CloudTransportException Convert(PackageException e)
-        =>new(e.Code,e.Kind switch
+    private static async Task<bool> ConfirmLoginAsync(CloudConnection connection,CancellationToken ct)
+    {
+        var status=await connection.LoginAsync(ct).ConfigureAwait(false);
+        if(status.Authentication==CloudAuthenticationState.AuthenticationRequired)return false;
+        RequireAuthenticated(status);
+        return true;
+    }
+
+    private static void RequireAuthenticated(CloudConnectionStatus status)
+    {
+        if(status.Issue is { } issue)throw Convert(new PackageOperationException(issue));
+        if(status.Availability!=CloudAvailability.Available ||
+           status.Authentication!=CloudAuthenticationState.Authenticated)
+            throw new CloudTransportException("AUTH_REQUIRED",CloudFailureKind.Authentication,
+                "Cloud authentication was not confirmed");
+    }
+
+    internal static async Task<CloudDiagnosticReport> DiagnoseAsync(AppOptions settings,CloudOptions cloud,CancellationToken ct)
+    {
+        // Unlike the protocol adapter, a diagnostic is rooted at the configured folder.
+        await using var connection=CloudTransportFactory.Create(
+            Options(settings,cloud) with {RemotePrefix=cloud.RemoteDirectory},Services());
+        return await connection.DiagnoseAsync(extended:true,ct:ct).ConfigureAwait(false);
+    }
+
+    internal static CloudFailureKind MapKind(PackageFailure kind)=>kind switch
+    {
+        PackageFailure.Authentication=>CloudFailureKind.Authentication,
+        PackageFailure.Configuration or PackageFailure.AccessDenied or PackageFailure.Quota=>CloudFailureKind.Configuration,
+        PackageFailure.RateLimited=>CloudFailureKind.RateLimited,
+        PackageFailure.Transient=>CloudFailureKind.Transient,
+        PackageFailure.ConcurrentWrite or PackageFailure.Safety=>CloudFailureKind.Safety,
+        _=>CloudFailureKind.Unknown
+    };
+
+    internal static CloudTransportException Convert(PackageOperationException e)
+    {
+        var issue=e.Issue;
+        return new(issue.Code,issue.WriteOutcomeUnknown?CloudFailureKind.Safety:MapKind(issue.Kind),
+            issue.Message+(issue.CauseCode is {Length:>0} cause?" ["+cause+"]":""))
         {
-            PackageFailure.Authentication=>CloudFailureKind.Authentication,
-            PackageFailure.Configuration=>CloudFailureKind.Configuration,
-            PackageFailure.RateLimited=>CloudFailureKind.RateLimited,
-            PackageFailure.Transient=>CloudFailureKind.Transient,
-            PackageFailure.ConcurrentWrite or PackageFailure.Safety=>CloudFailureKind.Safety,
-            _=>CloudFailureKind.Unknown
-        },e.Message);
+            RetryAfter=issue.RetryAfter,
+            SuggestedAction=issue.Action==CloudRecoveryAction.None?null:issue.Action.ToString()
+        };
+    }
+    internal static CloudTransportException Convert(PackageException e)
+        =>new(e.Code,MapKind(e.Kind),e.Message){RetryAfter=e.RetryAfter};
 
     internal static SyncSafetyException Convert(CloudSafetyException e)
-    {
-        // Keep the old read-only WebDAV fallback when a server lacks strong ETags.
-        if(e.Message.Contains("WebDAV",StringComparison.OrdinalIgnoreCase) &&
-           e.Message.Contains("strong ETag",StringComparison.OrdinalIgnoreCase))
-            return new SyncSafetyException("WebDAV did not provide a strong ETag");
-        return new SyncSafetyException(e.Message);
-    }
+        =>new(e.Message);
 
     internal static bool ValidBucket(string name)
         =>name.Length is >=3 and <=63 && name[0] is not ('.' or '-') &&
@@ -184,19 +224,27 @@ internal static class CloudStoreFactory
         =>launcher.StartProtonLoginAsync(executable,ct);}
 }
 
-internal class CloudStoreAdapter(ICloudTransport transport):IRemoteStore
+internal class CloudStoreAdapter(CloudConnection transport):IRemoteStore
 {
-    protected readonly ICloudTransport Transport=transport;
+    protected readonly CloudConnection Transport=transport;
+    internal string PhysicalMetricsLine()
+    {
+        var metrics=Transport.Metrics;
+        var execution=Transport.ExecutionMetrics;
+        return $", HTTP={metrics.HttpRequests}, CLI={metrics.CliInvocations}, cache hits={metrics.CacheHits}, retries={execution.Retries}";
+    }
 
     protected static async Task<T> Guard<T>(Func<Task<T>> action)
     {
-        try{return await action();}
+        try{return await action().ConfigureAwait(false);}
+        catch(PackageOperationException e){throw CloudStoreFactory.Convert(e);}
         catch(PackageException e){throw CloudStoreFactory.Convert(e);}
         catch(CloudSafetyException e){throw CloudStoreFactory.Convert(e);}
     }
     protected static async Task Guard(Func<Task> action)
     {
-        try{await action();}
+        try{await action().ConfigureAwait(false);}
+        catch(PackageOperationException e){throw CloudStoreFactory.Convert(e);}
         catch(PackageException e){throw CloudStoreFactory.Convert(e);}
         catch(CloudSafetyException e){throw CloudStoreFactory.Convert(e);}
     }
@@ -236,14 +284,26 @@ internal class CloudStoreAdapter(ICloudTransport transport):IRemoteStore
         // Google Drive and WebDAV delete an isolated directory recursively.
         await DeleteAsync(directory,ct);
     }
-    public void Dispose()=>Transport.Dispose();
+    // IRemoteStore is application-owned and synchronous only for disposal. All
+    // I/O is awaited before ownership is released; the package closes asynchronously.
+    public void Dispose()=>Transport.DisposeAsync().AsTask().GetAwaiter().GetResult();
 }
 
-internal sealed class ConditionalCloudStoreAdapter(ICloudTransport transport,
-    IConditionalCloudTransport conditional):CloudStoreAdapter(transport),IConditionalWriteStore
+internal sealed class ConditionalCloudStoreAdapter(CloudConnection transport):CloudStoreAdapter(transport),IConditionalWriteStore
 {
     public Task<string?> ReadTokenAsync(string path,CancellationToken ct)
-        =>Guard(()=>conditional.ReadRevisionAsync(path,ct));
+        =>Guard(async()=>
+        {
+            if(Transport.Provider!=CloudProvider.WebDav)
+                return await Transport.ReadRevisionAsync(path,ct).ConfigureAwait(false);
+            // Preserve the explicit weak-WebDAV read fallback. Do not interpret
+            // a generic safety exception as proof that an ETag is merely weak.
+            var info=await Transport.GetInfoAsync(path,ct).ConfigureAwait(false);
+            if(info is null)return null;
+            if(!Transport.IsStrongRevision(info.Revision))
+                throw new SyncSafetyException("WebDAV did not provide a strong ETag");
+            return info.Revision;
+        });
     public Task UploadConditionalAsync(string source,string path,string? token,CancellationToken ct)
-        =>Guard(()=>conditional.UploadConditionalAsync(source,path,token,ct));
+        =>Guard(()=>Transport.UploadConditionalAsync(source,path,token,ct));
 }

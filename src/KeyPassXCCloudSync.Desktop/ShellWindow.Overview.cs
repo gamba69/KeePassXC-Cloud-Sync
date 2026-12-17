@@ -275,8 +275,14 @@ internal sealed partial class ShellWindow : Window
             technical.HorizontalAlignment=HorizontalAlignment.Left;
             details.Children.Add(technical);
         }
-        if(editable is not null && status?.SuggestedAction is {Length:>0} suggestion)
+        if(status?.SuggestedAction is {Length:>0} suggestion)
             details.Children.Add(Muted(UiErrorDisplay.Present(suggestion),11));
+        if(editable is not null || status?.Error is {Length:>0})
+        {
+            var diagnostic=Action("Диагностика подключения",()=>_=DiagnoseCloudAsync(cloud.Id),icon:"info");
+            diagnostic.HorizontalAlignment=HorizontalAlignment.Left;
+            details.Children.Add(diagnostic);
+        }
         Control? actions=null;
         if(editable is not null)
         {
@@ -287,7 +293,7 @@ internal sealed partial class ShellWindow : Window
             if(c.Provider is "GoogleDrive" or "ProtonDrive")
             {
                 var presentation=LoginActionPresentation(status?.State,
-                    c.Provider=="GoogleDrive" && c.Account.Length>0);
+                    c.Provider=="GoogleDrive" && PlatformServices.Current.Secrets.Exists(c.RefreshTarget));
                 var loginButton=c.Provider=="GoogleDrive"
                     ?Action(presentation.Label,()=>_=ConnectGoogleAsync(c),presentation.Primary,icon:"login")
                     :Action(presentation.Label,()=>_=ProtonLoginAsync(c),presentation.Primary,icon:"login");
@@ -1113,18 +1119,41 @@ internal sealed partial class ShellWindow : Window
         catch(Exception e){await MessageDialog.Info(this,"Ошибка авторизации Google",UiErrorDisplay.Present(e));}
         finally{_authenticating=false;RefreshCurrentPage();}
     }
+    private readonly HashSet<string> _diagnosingClouds=new(StringComparer.Ordinal);
+    private async Task DiagnoseCloudAsync(string cloudId)
+    {
+        if(!_diagnosingClouds.Add(cloudId))return;
+        try
+        {
+            var cfg=_app.Engine?.Current;
+            var cloud=cfg?.Clouds.FirstOrDefault(c=>c.CloudId==cloudId);
+            if(cfg is null || cloud is null)return;
+            var report=await CloudStoreFactory.DiagnoseAsync(cfg,cloud,CancellationToken.None);
+            var issue=report.Status.Issue;
+            var summary=issue is null && report.Status.Availability==KeePassXC.CloudTransport.CloudAvailability.Available
+                ?UiLang.T("Подключение и облачный каталог проверены")
+                :UiErrorDisplay.PresentCloud(new ReplicaStatus{ProblemCode=issue?.Code??"UNKNOWN",Error=issue?.Message});
+            if(issue is not null && issue.Action!=KeePassXC.CloudTransport.CloudRecoveryAction.None)
+                summary+="\n"+UiErrorDisplay.Present(issue.Action.ToString());
+            var diagnostic=string.Join("\n",report.Steps.Select(step=>step.Code+": "+step.State+
+                (step.Issue is { } failure?" ["+failure.Code+"] "+failure.Message:"")));
+            if(cloud.Provider=="ProtonDrive")
+                diagnostic+="\n\nCLI logs: "+CloudStoreFactory.ProtonDataDirectory(cfg,cloud);
+            await MessageDialog.Info(this,"Диагностика подключения",summary,diagnostics:diagnostic);
+        }
+        catch(Exception e){await MessageDialog.Info(this,"Диагностика подключения",UiErrorDisplay.Present(e));}
+        finally{_diagnosingClouds.Remove(cloudId);}
+    }
+
     private async Task ProtonLoginAsync(CloudDraft c)
     {
         if(_authenticating)return;
         _authenticating=true;
         try
         {
-            var executable=PlatformServices.Current.Paths.ResolveProtonExecutable(c.Executable,_configPath);
-            if(executable.Length==0)throw new FileNotFoundException(
-                "Не найден proton-drive.exe рядом с программой или в PATH. Укажите путь к CLI в настройках Proton.");
-            if(!File.Exists(executable))throw new FileNotFoundException("Не найден Proton Drive CLI",executable);
-            var confirmed=await CloudStoreFactory.LoginProtonAsync(
-                executable,c.Timeout,_protonLoginStop.Token);
+            var cfg=SettingsStore.Preview(_draft,_configPath);
+            var option=cfg.Clouds.Single(x=>x.CloudId==c.CloudId);
+            var confirmed=await CloudStoreFactory.LoginProtonAsync(cfg,option,_protonLoginStop.Token);
             if(!confirmed)
             {
                 await MessageDialog.Info(this,"Proton Drive",
@@ -1142,7 +1171,7 @@ internal sealed partial class ShellWindow : Window
             await MessageDialog.Info(this,"Proton Drive",result);
         }
         catch(OperationCanceledException) when(_protonLoginStop.IsCancellationRequested){}
-        catch(Exception e){ShowProblem("Не удалось завершить авторизацию Proton CLI",e.Message);}
+        catch(Exception e){await MessageDialog.Info(this,"Не удалось завершить авторизацию Proton CLI",UiErrorDisplay.Present(e));}
         finally{_authenticating=false;if(!_protonLoginStop.IsCancellationRequested)RefreshCurrentPage();}
     }
     // The initial check and the post-confirmation check are READ-ONLY. Only the

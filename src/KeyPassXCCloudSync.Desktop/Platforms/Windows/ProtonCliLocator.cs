@@ -5,8 +5,7 @@ namespace KeyPassXCCloudSync;
 internal static class ProtonCliLocator
 {
     private const string CliFileName="proton-drive.exe";
-    internal static string ManagedPath => Path.Combine(Environment.GetFolderPath(
-        Environment.SpecialFolder.LocalApplicationData),"KeyPassXCCloudSync","tools",CliFileName);
+    internal static string ManagedPath => KeePassXC.CloudTransport.ProtonCliRuntime.ManagedExecutable;
 
     // managedPathOverride exists only to make precedence tests independent of
     // the actual Windows user's LocalAppData folder.
@@ -22,7 +21,10 @@ internal static class ProtonCliLocator
                 ?value:Path.Combine(baseDirectory,value));
         }
 
-        // First: next to the running application (and its portable tools folder).
+        // Prefer the shared library-managed installation for automatic selection.
+        var managed=managedPathOverride??ManagedPath;
+        if(File.Exists(managed))return managed;
+        // Existing portable installations remain usable until explicitly updated.
         // A separate configuration directory can also be a portable install root.
         var directories=new List<string>{applicationDirectory};
         if(!string.IsNullOrWhiteSpace(configPath))
@@ -38,11 +40,14 @@ internal static class ProtonCliLocator
                 if(File.Exists(candidate))return candidate;
             }
 
-        // User-owned local install is preferred over a system/PATH executable.
-        var managed=managedPathOverride??ManagedPath;
-        if(File.Exists(managed))return managed;
+        if(managedPathOverride is null)
+        {
+            var previous=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "KeyPassXCCloudSync","tools",CliFileName);
+            if(File.Exists(previous))return previous;
+        }
 
-        // Second: the executable must be available as proton-drive.exe via PATH.
+        // Finally: look for a system/PATH executable.
         // Ignore empty, relative and malformed entries to prevent accidental
         // execution of a binary from the current working directory.
         foreach(var raw in (pathEnvironment??string.Empty).Split(Path.PathSeparator,

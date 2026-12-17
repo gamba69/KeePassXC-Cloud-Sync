@@ -139,7 +139,7 @@ public sealed partial class GuiApp
             var state=ProtonCliUpdater.Status;
             if(state.State!="available")return;
             var message=UiLang.T("Скачать и проверить новую версию Proton CLI, затем заменить исполняемый файл после завершения всех синхронизаций Proton? Перезапуск приложения не требуется.");
-            message+="\n\n"+state.Path;
+            message+="\n\n"+ProtonCliLocator.ManagedPath;
             if(await MessageDialog.AskAction(shell,UiLang.T("Обновление Proton Drive CLI"),
                 message,UiLang.T("Обновить CLI")))
                 await InstallProtonCliAsync();

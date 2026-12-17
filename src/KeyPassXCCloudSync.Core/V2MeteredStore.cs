@@ -113,9 +113,11 @@ internal class V2MeteredStore(IRemoteStore inner,Action<string,bool,bool>? activ
 {
     protected readonly IRemoteStore Inner=inner;
     internal V2OperationTotals Stats {get;}=new();
+    internal bool SuppressActivity {get;set;}
+    internal string PhysicalMetricsLine()=>Inner is CloudStoreAdapter cloud?cloud.PhysicalMetricsLine():"";
     protected async Task<T> Measure<T>(Func<Task<T>> action,Action<long,T>? onSuccess=null,string stage="Проверка изменений…")
     {
-        activity?.Invoke(stage,false,false);
+        if(!SuppressActivity)activity?.Invoke(stage,false,false);
         var start=System.Diagnostics.Stopwatch.GetTimestamp();
         bool success=false;
         try
@@ -129,12 +131,12 @@ internal class V2MeteredStore(IRemoteStore inner,Action<string,bool,bool>? activ
         finally
         {
             Stats.Observe((long)Math.Ceiling(System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds),success);
-            activity?.Invoke(stage,true,success);
+            if(!SuppressActivity)activity?.Invoke(stage,true,success);
         }
     }
     protected async Task MeasureVoid(Func<Task> action,Action<long>? onSuccess=null,string stage="Отправка данных…")
     {
-        activity?.Invoke(stage,false,false);
+        if(!SuppressActivity)activity?.Invoke(stage,false,false);
         var start=System.Diagnostics.Stopwatch.GetTimestamp();
         bool success=false;
         try
@@ -146,7 +148,7 @@ internal class V2MeteredStore(IRemoteStore inner,Action<string,bool,bool>? activ
         finally
         {
             Stats.Observe((long)Math.Ceiling(System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds),success);
-            activity?.Invoke(stage,true,success);
+            if(!SuppressActivity)activity?.Invoke(stage,true,success);
         }
     }
     internal Task<T> Probe<T>(Func<Task<T>> action){Stats.Probe++;return Measure(action);}

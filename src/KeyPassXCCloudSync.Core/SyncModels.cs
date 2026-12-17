@@ -40,6 +40,7 @@ public sealed class ReplicaStatus
     public string? Error {get;set;}
     public string? ProblemCode {get;set;}
     public string? SuggestedAction {get;set;}
+    public bool SafetyBlocked {get;set;}
     public DateTimeOffset? FailureSinceUtc {get;set;}
     // Local-only retry state; adding optional fields preserves schema 2 data.
     public int ConsecutiveFailures {get;set;}

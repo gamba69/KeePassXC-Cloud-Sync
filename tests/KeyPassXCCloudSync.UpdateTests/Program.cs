@@ -800,24 +800,39 @@ Rejected(()=>ProtonCliUpdater.ParseIndex(indexHtml.Replace("/windows-x64/proton-
     System.Runtime.InteropServices.Architecture.X64),"Proton mismatched platform URL rejected");
 Rejected(()=>ProtonCliUpdater.ParseIndex("<html>missing index</html>",
     System.Runtime.InteropServices.Architecture.X64),"Proton malformed release index rejected");
-var activeProton=ProtonCliMaintenance.BeginUse();
-Check(ProtonCliMaintenance.TryBeginUpdate() is null,
-    "Proton CLI replacement rejected while remote store is active");
-activeProton.Dispose();
-var maintenance=ProtonCliMaintenance.TryBeginUpdate();
-Check(maintenance is not null,"Proton CLI replacement obtains an exclusive idle lease");
-using var useStarted=new ManualResetEventSlim(false);
-var worker=Task.Run(()=>
+using(var activeProton=ProtonCliMaintenance.BeginUse())
 {
-    useStarted.Set();
-    using var active=ProtonCliMaintenance.BeginUse();
-    return true;
-});
-Check(useStarted.Wait(TimeSpan.FromSeconds(2)),"Proton store worker started");
-await Task.Delay(40);
-Check(!worker.IsCompleted,"new Proton CLI sessions wait until replacement ends");
-maintenance!.Dispose();
-Check(await worker,"Proton CLI sessions resume after replacement");
+    using var competingUpdate=ProtonCliMaintenance.TryBeginUpdate();
+    Check(competingUpdate is null,"Proton CLI replacement rejected while remote store is active");
+}
+using(var maintenance=ProtonCliMaintenance.TryBeginUpdate())
+{
+    Check(maintenance is not null,"Proton CLI replacement obtains an exclusive idle lease");
+    using var competingUpdate=ProtonCliMaintenance.TryBeginUpdate();
+    Check(competingUpdate is null,"a second Proton CLI replacement is rejected");
+    // CloudTransport 2.x rejects new leases with a transient error instead of
+    // blocking the caller. A new attempt may acquire a lease after replacement.
+    var protonUseRejected=await Task.Run(()=>
+    {
+        try
+        {
+            using var active=ProtonCliMaintenance.BeginUse();
+            return false;
+        }
+        catch(KeePassXC.CloudTransport.CloudTransportException e)
+        {
+            return e.Code=="CLI_UPDATING" && e.Kind==KeePassXC.CloudTransport.CloudFailureKind.Transient;
+        }
+    }).WaitAsync(TimeSpan.FromSeconds(5));
+    Check(protonUseRejected,"new Proton CLI sessions receive a transient CLI_UPDATING failure");
+}
+using(var resumedProton=ProtonCliMaintenance.BeginUse())
+{
+    using var competingUpdate=ProtonCliMaintenance.TryBeginUpdate();
+    Check(competingUpdate is null,"Proton CLI sessions resume after replacement and protect the binary");
+}
+using(var finalProtonUpdate=ProtonCliMaintenance.TryBeginUpdate())
+    Check(finalProtonUpdate is not null,"rejected and completed Proton leases leave no outstanding users");
 Console.WriteLine("[SUMMARY] UpdateTests completed.");
 
 sealed class RecordingUpdateProgress : IProgress<UpdateOperationProgress>

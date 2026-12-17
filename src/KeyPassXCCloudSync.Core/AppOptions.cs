@@ -190,7 +190,7 @@ public sealed class AppOptions
         cloud.Provider,LocalFile,cloud.RemoteDirectory,StateFile,DebounceMs,StableMs,PollSeconds,
         24,RetrySeconds,1,RetrySeconds,cloud.TimeoutSeconds,BackupCopies,BackupCopies,BackupDays,BackupDays,
         cloud.BaseUrl,cloud.CredentialTarget,
-        cloud.Provider=="ProtonDrive"?PlatformServices.Current.Paths.ResolveProtonExecutable(cloud.Executable,ConfigPath):cloud.Executable,
+        cloud.Provider=="ProtonDrive"?PlatformServices.Current.Paths.ResolveProtonExecutable(cloud.ProtonAutoExecutable?"":cloud.Executable,ConfigPath):cloud.Executable,
         cloud.ClientId,cloud.ClientSecretCredential,
         cloud.RefreshCredential,cloud.AccountLabel,cloud.RootPath,
         LogLevel,LogSizeMB,LogFiles,false,cloud.GoogleFolderCacheSeconds,cloud.S3Region);

@@ -1,8 +1,7 @@
-using System.Diagnostics;
 using System.Net;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 using System.Text.RegularExpressions;
+using KeePassXC.CloudTransport;
 
 namespace KeyPassXCCloudSync;
 
@@ -55,7 +54,7 @@ internal static class ProtonCliUpdater
         throw new InvalidDataException("Proton index has no matching Windows download and SHA-512");
     }
 
-    private static HttpClient Client(TimeSpan timeout)=>new(){Timeout=timeout};
+    private static HttpClient Client(TimeSpan timeout)=>new(new HttpClientHandler{AllowAutoRedirect=false,UseCookies=false}){Timeout=timeout};
 
     internal static async Task<ProtonCliRelease> LatestAsync(CancellationToken ct)
     {
@@ -72,34 +71,9 @@ internal static class ProtonCliUpdater
     internal static async Task<Version?> ReadVersionAsync(string path,CancellationToken ct)
     {
         if(!File.Exists(path))return null;
-        using var process=new Process();
-        process.StartInfo=new ProcessStartInfo(path)
-        {
-            UseShellExecute=false,CreateNoWindow=true,
-            RedirectStandardOutput=true,RedirectStandardError=true
-        };
-        process.StartInfo.ArgumentList.Add("version");
-        process.StartInfo.Environment["PROTON_DRIVE_LOG_LEVEL"]="ERROR";
-        if(!process.Start())throw new IOException("Proton CLI could not be started");
-        using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(20));
-        try
-        {
-            var output=process.StandardOutput.ReadToEndAsync(timeout.Token);
-            var errors=process.StandardError.ReadToEndAsync(timeout.Token);
-            await process.WaitForExitAsync(timeout.Token);
-            var versionText=(await output)+" "+(await errors);
-            if(process.ExitCode!=0)throw new InvalidDataException("Proton CLI version command failed");
-            var found=Regex.Match(versionText,@"(?<!\d)(\d+\.\d+\.\d+)(?!\d)");
-            if(!found.Success || !Version.TryParse(found.Groups[1].Value,out var version))
-                throw new InvalidDataException("Proton CLI did not report its version");
-            return version;
-        }
-        catch
-        {
-            if(!process.HasExited)process.Kill(entireProcessTree:true);
-            throw;
-        }
+        var info=await ProtonCliRuntime.InspectAsync(path,ct);
+        if(!info.Compatible)throw new InvalidDataException("Unsupported Proton CLI version: "+info.Version);
+        return Version.Parse(info.Version);
     }
 
     private static IEnumerable<string> CandidatePaths(string? configPath)
@@ -115,7 +89,7 @@ internal static class ProtonCliUpdater
                 foreach(var cloud in cfg.Clouds.Where(c=>c.Provider=="ProtonDrive"))
                 {
                     var path=PlatformServices.Current.Paths.ResolveProtonExecutable(
-                        cloud.Executable,configPath);
+                        cloud.ProtonAutoExecutable?"":cloud.Executable,configPath);
                     if(path.Length>0 && File.Exists(path))paths.Add(path);
                 }
             }
@@ -141,141 +115,66 @@ internal static class ProtonCliUpdater
             Status=new("checking",Path:paths[0]);
             Changed?.Invoke();
             var remote=await LatestAsync(ct);
-            ProtonCliStatus? firstCurrent=null;
+            ProtonCliStatus? firstCurrent=null,firstExternal=null;
             foreach(var path in paths)
             {
                 var local=await ReadVersionAsync(path,ct);
-                var state=new ProtonCliStatus(remote.Version>local?"available":"current",
+                var external=!string.Equals(path,ProtonCliLocator.ManagedPath,StringComparison.OrdinalIgnoreCase) &&
+                    IsExplicitExternal(configPath,path);
+                var state=new ProtonCliStatus(remote.Version>local?(external?"external":"available"):"current",
                     local?.ToString()??"",remote.Version.ToString(),path);
                 if(state.State=="available") {Status=state;return;}
-                firstCurrent??=state;
+                if(state.State=="external")firstExternal??=state;
+                else firstCurrent??=state;
             }
-            Status=firstCurrent??new("missing");
+            Status=firstExternal??firstCurrent??new("missing");
         }
         catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}
         catch(Exception ex){Status=new("error",Path:Status.Path,Error:ex.Message);}
         finally{Operations.Release();Changed?.Invoke();}
     }
 
-    // Download into the target directory, hash the *complete* bytes, then
-    // replace under an application-wide idle lease with a rollback backup.
+    // The shared runtime owns the verified download, lock, installation and rollback.
     internal static async Task<string> InstallAsync(string? configPath,bool forceLocal,
         Func<bool> protonIdle,IProgress<UpdateOperationProgress>? progress,CancellationToken ct)
     {
         await Operations.WaitAsync(ct);
-        string? temporary=null;
         try
         {
             progress?.Report(new("checking-proton"));
             var release=await LatestAsync(ct);
-            var configured=PlatformServices.Current.Paths.ResolveProtonExecutable("",configPath);
-            var pending=Status.State=="available" && File.Exists(Status.Path)?Status.Path:configured;
-            var target=forceLocal || pending.Length==0?ProtonCliLocator.ManagedPath:pending;
+            var target=ProtonCliLocator.ManagedPath;
+            if(!forceLocal && Status.Path.Length>0 &&
+                !string.Equals(Status.Path,target,StringComparison.OrdinalIgnoreCase) &&
+                IsExplicitExternal(configPath,Status.Path))
+                throw new InvalidOperationException("Update the explicitly selected Proton CLI manually or select automatic discovery");
             var current=await ReadVersionAsync(target,ct);
-            if(current is not null && current>=release.Version)
-                return target;
-            var directory=Path.GetDirectoryName(target)!;
-            Directory.CreateDirectory(directory);
-            temporary=Path.Combine(directory,".proton-drive-"+Guid.NewGuid().ToString("N")+".exe");
-            using(var http=Client(TimeSpan.FromMinutes(12)))
-            using(var response=await http.GetAsync(release.Download,HttpCompletionOption.ResponseHeadersRead,ct))
+            if(current is null || current<release.Version)
             {
-                response.EnsureSuccessStatusCode();
-                const long maximum=450L*1024*1024;
-                if(response.Content.Headers.ContentLength is >maximum)
-                    throw new InvalidDataException("Proton CLI download is too large");
-                await using var input=await response.Content.ReadAsStreamAsync(ct);
-                await using var file=new FileStream(temporary,FileMode.CreateNew,FileAccess.Write,
-                    FileShare.None,81920,FileOptions.Asynchronous);
-                var buffer=new byte[131072];long received=0;
-                while(true)
+                progress?.Report(new("waiting-proton"));
+                var started=DateTimeOffset.UtcNow;
+                while(!protonIdle())
                 {
-                    var size=await input.ReadAsync(buffer,ct);
-                    if(size==0)break;
-                    received+=size;
-                    if(received>maximum)throw new InvalidDataException("Proton CLI download is too large");
-                    await file.WriteAsync(buffer.AsMemory(0,size),ct);
-                    progress?.Report(new("downloading-proton",
-                        response.Content.Headers.ContentLength is long count && count>0
-                            ?(int)Math.Clamp(received*100/count,0,100):null));
+                    ct.ThrowIfCancellationRequested();
+                    if(DateTimeOffset.UtcNow-started>TimeSpan.FromMinutes(3))
+                        throw new TimeoutException("Proton synchronization is still running; retry after it finishes");
+                    await Task.Delay(250,ct);
                 }
-                await file.FlushAsync(ct);
+                // The library does not expose byte-level installation progress.
+                progress?.Report(new("downloading-proton"));
+                var installed=await ProtonCliRuntime.InstallAsync(release.Version.ToString(),release.Sha512,ct);
+                current=Version.Parse(installed.Version);
             }
-            ct.ThrowIfCancellationRequested();
-            progress?.Report(new("verifying-proton"));
-            await using(var input=File.OpenRead(temporary))
-            {
-                var actual=Convert.ToHexString(await SHA512.HashDataAsync(input,ct));
-                if(!CryptographicOperations.FixedTimeEquals(Convert.FromHexString(actual),
-                   Convert.FromHexString(release.Sha512)))
-                    throw new InvalidDataException("Proton CLI SHA-512 does not match proton.me");
-            }
-            // A binary must pass its own version command before it is installed.
-            if(await ReadVersionAsync(temporary,ct)!=release.Version)
-                throw new InvalidDataException("Downloaded Proton CLI reports an unexpected version");
-            progress?.Report(new("waiting-proton"));
-            IDisposable? lease=null;
-            var started=DateTimeOffset.UtcNow;
-            while(lease is null)
-            {
-                ct.ThrowIfCancellationRequested();
-                if(protonIdle())
-                {
-                    lease=ProtonCliMaintenance.TryBeginUpdate();
-                    if(lease is not null && !protonIdle())
-                    {lease.Dispose();lease=null;}
-                }
-                if(lease is not null)break;
-                if(DateTimeOffset.UtcNow-started>TimeSpan.FromMinutes(3))
-                    throw new TimeoutException("Proton synchronization is still running; retry after it finishes");
-                await Task.Delay(250,ct);
-            }
-            using(lease)
-            {
-                ct.ThrowIfCancellationRequested();
-                progress?.Report(new("installing-proton"));
-                var backup=target+".previous."+Guid.NewGuid().ToString("N");
-                if(File.Exists(target))
-                {
-                    // Do not touch the original if Windows cannot replace an
-                    // executable currently opened by an external process.
-                    File.Replace(temporary,target,backup);
-                    temporary=null;
-                    try
-                    {
-                        if(await ReadVersionAsync(target,CancellationToken.None)!=release.Version)
-                            throw new InvalidDataException("Installed Proton CLI version mismatch");
-                    }
-                    catch
-                    {
-                        File.Replace(backup,target,null);
-                        throw;
-                    }
-                    // Failure to clean a validated backup is not an update failure.
-                    try { File.Delete(backup); }
-                    catch(IOException) { }
-                    catch(UnauthorizedAccessException) { }
-                }
-                else
-                {
-                    File.Move(temporary,target);
-                    temporary=null;
-                    try
-                    {
-                        if(await ReadVersionAsync(target,CancellationToken.None)!=release.Version)
-                            throw new InvalidDataException("Installed Proton CLI version mismatch");
-                    }
-                    catch{File.Delete(target);throw;}
-                }
-            }
-            Status=new("current",release.Version.ToString(),release.Version.ToString(),target);
+            Status=new("current",current.ToString(),release.Version.ToString(),target);
             Changed?.Invoke();
             return target;
         }
-        finally
-        {
-            if(temporary is not null)try{File.Delete(temporary);}catch(IOException){}
-            Operations.Release();
-        }
+        finally{Operations.Release();}
     }
+
+    private static bool IsExplicitExternal(string? configPath,string path)
+        =>!string.IsNullOrWhiteSpace(configPath) && File.Exists(configPath) &&
+            AppOptions.Load(configPath).Clouds.Any(c=>c.Provider=="ProtonDrive" && !c.ProtonAutoExecutable &&
+                string.Equals(PlatformServices.Current.Paths.ResolveProtonExecutable(c.Executable,configPath),
+                    path,StringComparison.OrdinalIgnoreCase));
 }
