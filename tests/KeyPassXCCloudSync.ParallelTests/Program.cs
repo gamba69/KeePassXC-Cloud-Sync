@@ -1,3 +1,4 @@
+using CloudApi=KeePassXC.CloudTransport;
 using KeyPassXCCloudSync;
 
 // No external cloud, no KDBX credentials. Exercise coordinator concurrency
@@ -176,6 +177,39 @@ internal static class Program
         activity.OperationFinished("proton","Получение метаданных…",false);
         Check(activity.Get("proton") is {LastResponseUtc:null,Stage:"Ошибка запроса"},
             "failed request never fabricates a successful server response");
+        // Two independent connection streams must retain their separate IDs,
+        // stage and stats; the detailed observer never counts a wrapper twice.
+        activity.Begin("google","Проверка изменений…");
+        activity.OperationStarted("google","Получение метаданных…");
+        activity.Begin("proton","Проверка изменений…");
+        activity.OperationStarted("proton","Получение метаданных…");
+        var zeroMetrics=new CloudApi.CloudMetricsSnapshot(0,0,0,0,0,0,0,TimeSpan.Zero,TimeSpan.Zero);
+        var detailStats=new CloudApi.CloudOperationStatistics(TimeSpan.Zero,TimeSpan.Zero,TimeSpan.Zero,
+            TimeSpan.Zero,0,0,zeroMetrics);
+        var googleUpdate=new CloudApi.CloudOperationUpdate(Guid.NewGuid(),Guid.NewGuid(),
+            CloudApi.CloudProvider.GoogleDrive,CloudApi.CloudOperation.Metadata,CloudApi.CloudOperationPhase.Queued,
+            CloudApi.CloudOperationStage.ConnectionQueue,1,detailStats);
+        var protonUpdate=googleUpdate with {ConnectionId=Guid.NewGuid(),OperationId=Guid.NewGuid(),
+            Provider=CloudApi.CloudProvider.ProtonDrive};
+        activity.TransportUpdated("google",googleUpdate);
+        activity.TransportUpdated("proton",protonUpdate);
+        activity.TransportUpdated("proton",protonUpdate with {Sequence=2,Stage=CloudApi.CloudOperationStage.ProtonSession});
+        activity.TransportUpdated("google",googleUpdate with {Sequence=2,Phase=CloudApi.CloudOperationPhase.Running,
+            Stage=CloudApi.CloudOperationStage.HttpExchange});
+        activity.TransportUpdated("proton",googleUpdate with {Sequence=3});
+        activity.TransportUpdated("google",googleUpdate);
+        Check(activity.Get("google") is {WaitingForResponse:true,Transport:{Sequence:2}} &&
+            activity.Get("proton") is {WaitingForResponse:false,Transport:{Stage:CloudApi.CloudOperationStage.ProtonSession}},
+            "correlated streams distinguish HTTP from queued shared Proton session; stale or foreign updates ignored");
+        activity.TransportUpdated("google",googleUpdate with {Sequence=3,Phase=CloudApi.CloudOperationPhase.Completed});
+        Check(activity.Get("google") is {CompletedRequests:0,WaitingForResponse:false,Active:true},
+            "terminal transport update does not finish or count wrapper");
+        activity.OperationFinished("google","Получение метаданных…",true);
+        activity.End("google",true);
+        activity.TransportUpdated("google",googleUpdate with {Sequence=4,Phase=CloudApi.CloudOperationPhase.Running});
+        Check(activity.Get("google") is {Active:false,CompletedRequests:1,Transport:{Sequence:3}} &&
+            activity.Get("proton") is {Active:true},
+            "one wrapper counted once, retains terminal stats; another cloud keeps running");
         activity.Clear();
         Check(activity.Get("google") is null,"reconfiguration clears stale activity");
 

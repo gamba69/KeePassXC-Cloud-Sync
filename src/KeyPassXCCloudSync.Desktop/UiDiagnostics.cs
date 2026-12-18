@@ -467,6 +467,7 @@ internal static class UiDiagnostics
         "SYNCED" => L("Синхронизировано","Синхронізовано","Synchronized"),
         "SYNCING" => L("Синхронизация…","Синхронізація…","Synchronizing…"),
         "OFFLINE" => L("Недоступно","Недоступно","Offline"),
+        "WAIT_RESOURCE" => L("Ожидание ресурса","Очікування ресурсу","Waiting for resource"),
         "DEGRADED" => L("Частично доступно","Частково доступно","Partially available"),
         "CONFLICT" => L("Конфликт версий","Конфлікт версій","Version conflict"),
         "ERROR" => L("Ошибка","Помилка","Error"),

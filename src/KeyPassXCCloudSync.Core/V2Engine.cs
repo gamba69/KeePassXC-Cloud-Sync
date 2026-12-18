@@ -64,7 +64,8 @@ public sealed class V2Engine(AppOptions settings,SyncLog log,Action<string>? onA
         }
     }
 
-    internal IRemoteStore CreateStore(CloudOptions cloud)
+    internal IRemoteStore CreateStore(CloudOptions cloud,
+        Action<KeePassXC.CloudTransport.CloudOperationUpdate>? updates=null)
     {
         if(cloud.Provider is "FileSystemTest" or "FileSystemTestNoCas")
         {
@@ -74,17 +75,27 @@ public sealed class V2Engine(AppOptions settings,SyncLog log,Action<string>? onA
                 ?new FileSystemTestStore(new Uri(cloud.BaseUrl).LocalPath)
                 :new FileSystemNoCasTestStore(new Uri(cloud.BaseUrl).LocalPath);
         }
-        return CloudStoreFactory.Create(settings,cloud,onTransportProgress);
+        return CloudStoreFactory.Create(settings,cloud,onTransportProgress,updates);
     }
     private IRemoteStore CreateMetered(CloudOptions cloud)
     {
-        var original=CreateStore(cloud);
+        V2MeteredStore? wrapped=null;
+        // Detailed events supplement the existing logical meter. They must not
+        // start/finish a scan, change its historical counters or expose paths.
+        // In particular, background cleanup suppresses both activity channels.
+        Action<KeePassXC.CloudTransport.CloudOperationUpdate>? updates=null;
+        if(LiveActivity is not null)updates=update=>
+        {
+            if(wrapped is {SuppressActivity:false})
+                LiveActivity?.TransportUpdated(cloud.CloudId,update);
+        };
+        var original=CreateStore(cloud,updates);
         void Operation(string stage,bool finished,bool success)
         {
             if(finished)LiveActivity?.OperationFinished(cloud.CloudId,stage,success);
             else LiveActivity?.OperationStarted(cloud.CloudId,stage);
         }
-        var wrapped=original is IConditionalWriteStore
+        wrapped=original is IConditionalWriteStore
             ?new V2MeteredCasStore(original,Operation)
             :new V2MeteredStore(original,Operation);
         LastMetrics[cloud.Name]=wrapped.Stats;
@@ -788,7 +799,7 @@ public sealed class V2Engine(AppOptions settings,SyncLog log,Action<string>? onA
                         log.Warn("V2 scan commit "+result.Cloud.Name+": ["+status.ProblemCode+"] "+status.Error);
                     }
                     var ok=state.Clouds.TryGetValue(result.Cloud.Name,out var latest) &&
-                        latest.State is not ("ERROR" or "AUTH_ERROR" or "NEEDS_AUTH");
+                        latest.State is not ("ERROR" or "OFFLINE" or "WAIT_RESOURCE" or "AUTH_ERROR" or "NEEDS_AUTH");
                     LiveActivity?.End(result.Cloud.CloudId,ok);
                     // A completed cloud becomes visible immediately, even while
                     // another transport is still busy. This copy is UI-only;
@@ -847,7 +858,7 @@ public sealed class V2Engine(AppOptions settings,SyncLog log,Action<string>? onA
                 else
                 {
                     var configured=ConfiguredCloudStatuses.Select(configuredNames,state);
-                    if(configured.Any(x=>x.Status.State is "ERROR" or "OFFLINE" or "NEEDS_AUTH" or "AUTH_ERROR"))
+                    if(configured.Any(x=>x.Status.State is "ERROR" or "OFFLINE" or "WAIT_RESOURCE" or "NEEDS_AUTH" or "AUTH_ERROR"))
                         state.Result=configured.Any(x=>x.Status.State=="SYNCED")?"PARTIAL":"ERROR";
                 }
                 return;

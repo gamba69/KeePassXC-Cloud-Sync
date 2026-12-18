@@ -129,7 +129,8 @@ internal static class CloudErrorPolicy
         var classified=Classify(cloud.Provider,error);
         status.SafetyBlocked=IsSafetyProblem(status) || classified.BlocksPublication;
         if(status.SafetyBlocked)status.RecoveryPending=true;
-        status.State=classified.Kind switch
+        // A resource-lock deadline is not a network outage or verified replica.
+        status.State=classified.Code=="RESOURCE_WAIT_TIMEOUT"?"WAIT_RESOURCE":classified.Kind switch
         {
             CloudFailureKind.Authentication=>"AUTH_ERROR",
             CloudFailureKind.Transient or CloudFailureKind.RateLimited=>"OFFLINE",

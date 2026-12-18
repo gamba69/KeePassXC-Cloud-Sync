@@ -4,6 +4,16 @@ All notable application and repository changes are recorded here, newest first.
 This is the only release-history document. All other documentation describes
 only the latest application behavior.
 
+## [11.1.0] - 2026-12-18
+
+### Improved
+
+- Migrate to KeePassXC.CloudTransport 2.1.0 and consume ordered, correlated operation updates. Keep independent cloud scheduling, publication safety and protocol schema 2 unchanged.
+- Show actual diagnostic stages and individual step results live, with HTTP/CLI counts, retry details, operation-level statistics and partial reports on cancellation.
+- Display detailed transport activity and a per-operation statistics tooltip on cloud cards without altering accumulated logical usage counters.
+- Treat shared-resource wait timeouts separately from cloud/network outages, preserving retry policy and existing replication safety blocks.
+- Extend headless and resilience tests for partial diagnostic reports, callback correlation, separate resource waits and unaffected peer operations.
+
 ## [11.0.14] - 2026-12-18
 
 ### Fixed

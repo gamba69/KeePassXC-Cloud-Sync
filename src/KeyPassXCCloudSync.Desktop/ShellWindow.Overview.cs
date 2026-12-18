@@ -32,6 +32,9 @@ internal sealed partial class ShellWindow : Window
             return phase is "CHECK" or "READY" or "SYNC"
                 ? "Первоначальная проверка…" : "Ожидание первой проверки";
         }
+        if(CloudHealthPresentation.OnlyResourceWait(_state,
+            ConfiguredCloudStatuses.Select(_app.Engine?.Current?.Clouds.Select(c=>c.Name) ??
+                Array.Empty<string>(),_state)))return "Ожидание ресурса";
         return _state.Result switch
         {
             "SYNCED"=>"Синхронизировано",
@@ -84,10 +87,22 @@ internal sealed partial class ShellWindow : Window
         var progress=_app.Engine?.Activity.Get(cloudId);
         if(progress is null)return "Ожидание проверки";
         if(!progress.Active)return progress.Stage;
+        if(progress.OperationStartedUtc is not null && progress.Transport is { } detail)
+            return CloudOperationPresentation.StageText(detail);
         if(progress.WaitingForResponse && progress.OperationStartedUtc is { } started &&
            DateTimeOffset.UtcNow-started>TimeSpan.FromSeconds(Math.Max(30,timeoutSeconds)))
             return "Ожидание ответа сервера…";
         return progress.Stage;
+    }
+    private string CloudActivityDetails(string cloudId,int timeoutSeconds)
+    {
+        var progress=_app.Engine?.Activity.Get(cloudId);
+        var line=UiLang.T(CloudActivityLine(cloudId,timeoutSeconds));
+        return progress is {Transport:{ } detail}
+            ?UiLang.T(progress.Stage)+"\n"+CloudOperationPresentation.StageText(detail)+"\n"+
+                CloudOperationPresentation.Statistics(detail.Statistics)+
+                (detail.Issue is { } issue?"\n["+issue.Code+"] "+issue.Message:"")
+            :line;
     }
     private static string CloudStatusLabel(string? state)=>state switch
     {
@@ -99,6 +114,7 @@ internal sealed partial class ShellWindow : Window
         "BEHIND"=>"Проверено · согласование",
         "CONFLICT"=>"Конфликт",
         "OFFLINE"=>"Недоступно",
+        "WAIT_RESOURCE"=>"Ожидание ресурса",
         "SYNCING"=>"Синхронизация…",
         _=>"Ещё не проверено"
     };
@@ -106,7 +122,7 @@ internal sealed partial class ShellWindow : Window
     {
         "SYNCED" or "TOPOLOGY_OK" or "BEHIND" or "SYNCING"=>Good,
         "ERROR" or "AUTH_ERROR" or "CONFLICT"=>new SolidColorBrush(Color.Parse("#D55561")),
-        "NEEDS_AUTH" or "OFFLINE"=>new SolidColorBrush(Color.Parse("#C18B32")),
+        "NEEDS_AUTH" or "OFFLINE" or "WAIT_RESOURCE"=>new SolidColorBrush(Color.Parse("#C18B32")),
         _=>Secondary
     };
     // One shared four-period table serves every cloud/computer card, including
@@ -257,6 +273,7 @@ internal sealed partial class ShellWindow : Window
         var activityLine=Muted(CloudActivityLine(cloud.Id,timeout),11);
         activityLine.TextWrapping=TextWrapping.NoWrap;
         activityLine.TextTrimming=TextTrimming.CharacterEllipsis;
+        ToolTip.SetTip(activityLine,CloudActivityDetails(cloud.Id,timeout));
         _cloudActivityLabels.Add((activityLine,cloud.Id,timeout));
         details.Children.Add(activityLine);
         var pollLine=new Grid{ColumnDefinitions=new ColumnDefinitions("*,Auto"),ColumnSpacing=7};
@@ -443,7 +460,7 @@ internal sealed partial class ShellWindow : Window
             var seconds=Math.Max(1,(long)Math.Ceiling((due.Value-now).TotalSeconds));
             return UiLang.T(" · через ")+FormatDuration(TimeSpan.FromSeconds(seconds));
         }
-        var failures=entries.Where(c=>c.Status.State is "ERROR" or "OFFLINE")
+        var failures=entries.Where(c=>c.Status.State is "ERROR" or "OFFLINE" or "WAIT_RESOURCE")
             .OrderBy(c=>NextDue(c.CloudId)??DateTimeOffset.MaxValue).ToArray();
         if(failures.Length>0)
         {
@@ -479,10 +496,10 @@ internal sealed partial class ShellWindow : Window
         if(engine.SyncEnabled && current.Phase is not ("ERROR" or "PAUSED" or "DEBOUNCE"))
         {
             var active=engine.Current?.Clouds
-                .Select(cloud=>(cloud.Name,Snapshot:engine.Activity.Get(cloud.CloudId)))
+                .Select(cloud=>(cloud.Name,cloud.CloudId,cloud.TimeoutSeconds,Snapshot:engine.Activity.Get(cloud.CloudId)))
                 .Where(cloud=>cloud.Snapshot?.Active==true).ToArray();
             if(active is {Length:1})
-                return UiLang.T(active[0].Snapshot!.Stage)+" · "+active[0].Name;
+                return UiLang.T(CloudActivityLine(active[0].CloudId,active[0].TimeoutSeconds))+" · "+active[0].Name;
             if(active is {Length:>1})
                 return UiLang.T("Проверяются облака: ")+active.Length;
         }

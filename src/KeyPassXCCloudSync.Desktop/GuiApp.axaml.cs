@@ -323,7 +323,8 @@ public sealed partial class GuiApp : Application
             _=>NormalTrayIcon()
         };
         if(!ReferenceEquals(_tray.Icon,next))_tray.Icon=next;
-        var label=conflict?"Конфликт версий":fatal?"Ошибка / облака недоступны":
+        var label=conflict?"Конфликт версий":CloudHealthPresentation.OnlyResourceWait(state,active)?"Ожидание ресурса":
+            fatal?"Ошибка / облака недоступны":
             failed>0?"Часть облаков требует внимания":
             paused?"KDBX на паузе · топология активна":
             state?.Result=="SYNCING"?"Передача изменений":

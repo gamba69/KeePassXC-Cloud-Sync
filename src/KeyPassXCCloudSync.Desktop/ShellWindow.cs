@@ -829,7 +829,10 @@ internal sealed partial class ShellWindow : Window
         foreach(var (label,cloudId) in _pollCountdownLabels)
             label.Text=UiLang.T(CloudCountdown(cloudId));
         foreach(var (label,cloudId,timeout) in _cloudActivityLabels)
+        {
             label.Text=UiLang.T(CloudActivityLine(cloudId,timeout));
+            ToolTip.SetTip(label,CloudActivityDetails(cloudId,timeout));
+        }
         foreach(var (label,cloudId,idleState) in _cloudStateLabels)
             label.Text=UiLang.T(_app.Engine?.Activity.Get(cloudId)?.Active==true
                 ?"Синхронизация…":CloudStatusLabel(idleState));

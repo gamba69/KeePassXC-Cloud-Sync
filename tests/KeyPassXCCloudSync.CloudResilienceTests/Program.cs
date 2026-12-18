@@ -453,6 +453,22 @@ CloudErrorPolicy.RecordFailure(temporary,web,webStatus,Http(503),60,utc.AddMinut
 Verify("second temporary failure increases deadline",temporary.NextCloudPollUtc[web.CloudId]>firstRetry);
 Verify("transient does not pause",!webStatus.RetryPaused && webStatus.ConsecutiveFailures==2);
 Verify("temporary transport outage is a warning state",webStatus.State=="OFFLINE");
+var resourceState=new AppState();
+var resourceStatus=new ReplicaStatus{State="SYNCED"};
+resourceState.Clouds[protonCloud.Name]=resourceStatus;
+var resourceIssue=new KeePassXC.CloudTransport.CloudIssue("RESOURCE_WAIT_TIMEOUT",
+    KeePassXC.CloudTransport.CloudFailureKind.Transient,KeePassXC.CloudTransport.CloudRecoveryAction.Wait,
+    "The logical deadline expired while waiting for a shared resource",Retryable:true);
+var resourceFailure=new KeePassXC.CloudTransport.CloudOperationException(resourceIssue);
+Verify("resource wait maps to an independent retryable state",
+    !CloudErrorPolicy.RecordFailure(resourceState,protonCloud,resourceStatus,resourceFailure,60,utc) &&
+    resourceStatus.State=="WAIT_RESOURCE" && resourceStatus.ProblemCode=="RESOURCE_WAIT_TIMEOUT" &&
+    !resourceStatus.RetryPaused && resourceState.NextCloudPollUtc[protonCloud.CloudId]>utc);
+resourceStatus.SafetyBlocked=true;
+Verify("resource wait cannot remove an existing publication safety block",
+    CloudErrorPolicy.RecordFailure(resourceState,protonCloud,resourceStatus,resourceFailure,60,utc) &&
+    resourceStatus.SafetyBlocked && resourceStatus.RecoveryPending);
+
 CloudErrorPolicy.RecordSuccess(webStatus);
 Verify("success resets backoff",webStatus.ConsecutiveFailures==0 && webStatus.ProblemCode is null);
 webStatus.ConsecutiveFailures=int.MaxValue;

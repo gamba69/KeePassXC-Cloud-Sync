@@ -191,6 +191,15 @@ internal static class Program
                 new("B",new ReplicaStatus{State="SYNCING"}),
                 new("C",new ReplicaStatus{State="SYNCED"})
             };
+            var resourceClouds=new[]{new ConfiguredCloudStatus("Proton",new ReplicaStatus
+                {State="WAIT_RESOURCE",ProblemCode="RESOURCE_WAIT_TIMEOUT"})};
+            Check("resource waiting is not verified cloud health",
+                !CloudHealthPresentation.IsHealthy("WAIT_RESOURCE") &&
+                CloudHealthPresentation.RequiresAttention("WAIT_RESOURCE") &&
+                CloudHealthPresentation.Severity(new AppState{Result="ERROR"},resourceClouds,false)==BrandStatus.Warning);
+            resourceClouds[0].Status.SafetyBlocked=true;
+            Check("resource timeout cannot hide a previous integrity block",
+                CloudHealthPresentation.Severity(new AppState{Result="ERROR"},resourceClouds,false)==BrandStatus.Error);
             Check("reconciling is healthy",CloudHealthPresentation.IsHealthy("BEHIND"));
             Check("in-flight synchronization is healthy",CloudHealthPresentation.IsHealthy("SYNCING"));
             Check("PARTIAL without failed providers does not flash yellow",
@@ -715,16 +724,50 @@ internal static class Program
     private static void CheckConnectionDiagnosticCancellation()
     {
         using var entered=new ManualResetEventSlim();
-        // The fake provider never accesses the network. It reports a real
-        // operation phase and then waits until the supplied token is cancelled.
+        // Exercise the new partial-report contract, including per-step and
+        // correlated live updates, without accessing any real cloud.
+        var connectionId=Guid.NewGuid();
+        var operationId=Guid.NewGuid();
+        var metrics=new CloudApi.CloudMetricsSnapshot(1,1,0,0,0,0,0,
+            TimeSpan.FromMilliseconds(30),TimeSpan.Zero);
+        var stats=new CloudApi.CloudOperationStatistics(TimeSpan.FromMilliseconds(100),
+            TimeSpan.FromMilliseconds(10),TimeSpan.Zero,TimeSpan.FromMilliseconds(90),1,0,metrics);
+        var configured=new CloudApi.CloudDiagnosticStep("CONFIGURATION",CloudApi.CloudDiagnosticState.Passed);
+        var probing=new CloudApi.CloudDiagnosticStep("CONNECTION_AND_AUTHENTICATION",CloudApi.CloudDiagnosticState.Running);
+        var notRun=new CloudApi.CloudDiagnosticStep("REMOTE_ROOT_LIST",CloudApi.CloudDiagnosticState.NotRun);
+        var queued=new CloudApi.CloudOperationUpdate(connectionId,operationId,
+            CloudApi.CloudProvider.WebDav,CloudApi.CloudOperation.Check,CloudApi.CloudOperationPhase.Queued,
+            CloudApi.CloudOperationStage.ConnectionQueue,1,stats);
+        var runningUpdate=queued with {Phase=CloudApi.CloudOperationPhase.Running,
+            Stage=CloudApi.CloudOperationStage.ConnectionProbe,Sequence=3,DiagnosticStep=probing};
         var window=new ConnectionDiagnosticWindow("Test cloud","WebDAV",120,
             async (progress,ct)=>
             {
-                progress(new CloudApi.CloudOperationEvent(Guid.NewGuid(),Guid.NewGuid(),
-                    CloudApi.CloudProvider.WebDav,CloudApi.CloudOperation.Check,
-                    CloudApi.CloudOperationPhase.Running,1,TimeSpan.Zero));
+                progress(queued);
+                progress(queued with {Phase=CloudApi.CloudOperationPhase.Running,
+                    Stage=CloudApi.CloudOperationStage.Configuration,Sequence=2,DiagnosticStep=configured});
+                progress(runningUpdate);
+                // A stale or foreign message must not replace the actual stage.
+                progress(queued with {Sequence=2,Stage=CloudApi.CloudOperationStage.HttpExchange});
+                progress(queued with {OperationId=Guid.NewGuid(),Sequence=4,Stage=CloudApi.CloudOperationStage.ProtonSession});
                 entered.Set();
-                await Task.Delay(Timeout.InfiniteTimeSpan,ct);
+                try{await Task.Delay(Timeout.InfiniteTimeSpan,ct);}
+                catch(OperationCanceledException) when(ct.IsCancellationRequested)
+                {
+                    var issue=new CloudApi.CloudIssue("CANCELLED",CloudApi.CloudFailureKind.Transient,
+                        CloudApi.CloudRecoveryAction.None,"Cancelled");
+                    var interrupted=probing with {State=CloudApi.CloudDiagnosticState.Cancelled,Issue=issue};
+                    progress(runningUpdate with {Sequence=4,DiagnosticStep=interrupted});
+                    progress(runningUpdate with {Sequence=5,DiagnosticStep=notRun});
+                    progress(runningUpdate with {Sequence=6,Phase=CloudApi.CloudOperationPhase.Cancelled,
+                        DiagnosticStep=null,Issue=issue});
+                    return new CloudApi.CloudDiagnosticReport(connectionId,CloudApi.CloudProvider.WebDav,
+                        new CloudApi.CloudConnectionStatus(CloudApi.CloudAvailability.Unknown,
+                            CloudApi.CloudAuthenticationState.Unknown,DateTimeOffset.UtcNow,issue),
+                        new[]{configured,interrupted,notRun},metrics)
+                    {OperationId=operationId,WasCancelled=true,OperationStatistics=stats,
+                        FinalStage=CloudApi.CloudOperationStage.ConnectionProbe};
+                }
                 throw new InvalidOperationException("Diagnostic cancellation was ignored");
             });
         var controls=((Grid)window.Content!).GetLogicalDescendants().ToArray();
@@ -744,7 +787,8 @@ internal static class Program
             Check("diagnostic worker started off dispatcher",entered.Wait(TimeSpan.FromSeconds(5)));
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();
             Check("diagnostic phase delivered before completion",
-                phase.Text==ConnectionDiagnosticWindow.OperationText(CloudApi.CloudOperationPhase.Running) &&
+                phase.Text==CloudOperationPresentation.StageText(runningUpdate) &&
+                (log.Text??"").Contains(CloudOperationPresentation.StepText(configured),StringComparison.Ordinal) &&
                 running is {IsCompleted:false});
             window.RequestCancellation();
             Check("diagnostic cancellation immediately disables cancel button",
@@ -759,7 +803,12 @@ internal static class Program
             Check("diagnostics retains log and exposes close after cancellation",
                 phase.Text==UiLang.T("Проверка подключения отменена") && action.IsEnabled &&
                 !bar.IsIndeterminate && !bar.IsVisible &&
-                (log.Text??"").Contains(UiLang.T("Проверка подключения отменена"),StringComparison.Ordinal));
+                (log.Text??"").Contains(UiLang.T("Проверка подключения отменена"),StringComparison.Ordinal) &&
+                (log.Text??"").Contains(CloudOperationPresentation.StepText(notRun),StringComparison.Ordinal) &&
+                (log.Text??"").Contains(UiLang.T("Статистика операции"),StringComparison.Ordinal));
+            var completedStep=CloudOperationPresentation.StepText(configured);
+            Check("completed diagnostic step logged only once",
+                (log.Text??"").Split(completedStep,StringSplitOptions.None).Length==2);
         }
         finally{window.RequestCancellation();}
         Pass("connection diagnostics progress and cancellation without network");

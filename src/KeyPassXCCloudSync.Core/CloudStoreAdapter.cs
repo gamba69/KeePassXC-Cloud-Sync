@@ -75,12 +75,14 @@ internal static class CloudStoreFactory
         };
     }
 
-    internal static CloudConnection Connect(AppOptions settings,CloudOptions cloud,Action<string>? progress=null)
-        =>CloudTransportFactory.Create(Options(settings,cloud),Services(progress));
+    internal static CloudConnection Connect(AppOptions settings,CloudOptions cloud,Action<string>? progress=null,
+        Action<CloudOperationUpdate>? updates=null)
+        =>CloudTransportFactory.Create(Options(settings,cloud),Services(progress) with {OperationUpdates=updates});
 
-    internal static IRemoteStore Create(AppOptions settings,CloudOptions cloud,Action<string>? progress=null)
+    internal static IRemoteStore Create(AppOptions settings,CloudOptions cloud,Action<string>? progress=null,
+        Action<CloudOperationUpdate>? updates=null)
     {
-        var transport=Connect(settings,cloud,progress);
+        var transport=Connect(settings,cloud,progress,updates);
         // Do not emulate server CAS with client-side preflight checks.
         return transport.Capabilities.AtomicServerCompareAndSwap
             ?new ConditionalCloudStoreAdapter(transport)
@@ -138,16 +140,15 @@ internal static class CloudStoreFactory
     }
 
     internal static async Task<CloudDiagnosticReport> DiagnoseAsync(AppOptions settings,CloudOptions cloud,
-        CancellationToken ct,Action<CloudOperationEvent>? progress=null)
+        CancellationToken ct,Action<CloudOperationUpdate>? progress=null)
     {
         // Unlike the protocol adapter, a diagnostic is rooted at the configured folder.
-        // The package exposes safe, structured operation events and accepts cancellation
-        // while waiting for the provider/session gate, as well as during network I/O.
-        ct.ThrowIfCancellationRequested();
+        // Detailed diagnostics retain partial step results, including cancellation
+        // while waiting for the connection queue or shared Proton session.
         await using var connection=CloudTransportFactory.Create(
             Options(settings,cloud) with {RemotePrefix=cloud.RemoteDirectory},
-            Services() with {OperationEvents=progress});
-        return await connection.DiagnoseAsync(extended:true,ct:ct).ConfigureAwait(false);
+            Services() with {OperationUpdates=progress});
+        return await connection.DiagnoseDetailedAsync(extended:true,ct:ct).ConfigureAwait(false);
     }
 
     internal static CloudFailureKind MapKind(PackageFailure kind)=>kind switch

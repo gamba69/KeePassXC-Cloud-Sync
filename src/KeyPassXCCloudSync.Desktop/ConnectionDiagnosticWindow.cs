@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Collections.Concurrent;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
@@ -16,28 +17,34 @@ namespace KeyPassXCCloudSync;
 // the potentially mutating integration-test scenario on the Diagnostics tab.
 internal sealed class ConnectionDiagnosticWindow : Window
 {
-    private readonly Func<Action<CloudApi.CloudOperationEvent>,CancellationToken,Task<CloudApi.CloudDiagnosticReport>> _run;
+    private readonly Func<Action<CloudApi.CloudOperationUpdate>,CancellationToken,Task<CloudApi.CloudDiagnosticReport>> _run;
     private readonly Func<string>? _cliLogDirectory;
     private readonly CancellationTokenSource _cancel=new();
     private readonly Stopwatch _elapsed=new(),_stageElapsed=new();
     private readonly DispatcherTimer _timer=new(){Interval=TimeSpan.FromMilliseconds(250)};
-    private readonly TextBlock _phase,_time;
+    private readonly TextBlock _phase,_time,_counters;
     private readonly ProgressBar _progress;
     private readonly SelectableTextBlock _log;
     private readonly ScrollViewer _scroll;
     private readonly Border _logFrame;
     private readonly Button _action;
     private readonly int _timeoutSeconds;
+    private readonly ConcurrentQueue<CloudApi.CloudOperationUpdate> _updates=new();
+    private readonly Dictionary<string,CloudApi.CloudDiagnosticStep> _steps=new(StringComparer.Ordinal);
+    private Guid? _connectionId,_operationId;
+    private long _sequence;
+    private CloudApi.CloudOperationUpdate? _lastUpdate;
+    private int _drainScheduled;
     private Task _cancelCallbacks=Task.CompletedTask;
     private bool _started,_finished,_closed;
 
     internal ConnectionDiagnosticWindow(string cloudName,string provider,int timeoutSeconds,
-        Func<Action<CloudApi.CloudOperationEvent>,CancellationToken,Task<CloudApi.CloudDiagnosticReport>> run,
+        Func<Action<CloudApi.CloudOperationUpdate>,CancellationToken,Task<CloudApi.CloudDiagnosticReport>> run,
         Func<string>? cliLogDirectory=null)
     {
         _run=run;_cliLogDirectory=cliLogDirectory;_timeoutSeconds=timeoutSeconds;
         Title=UiLang.T("Диагностика подключения");
-        Width=600;Height=450;MinWidth=470;MinHeight=350;
+        Width=640;Height=500;MinWidth=490;MinHeight=390;
         ShowInTaskbar=false;CanMinimize=false;
         WindowStartupLocation=WindowStartupLocation.CenterOwner;
         AppWindowIcons.Attach(this);
@@ -48,7 +55,8 @@ internal sealed class ConnectionDiagnosticWindow : Window
         var target=new TextBlock{Text=cloudName+" · "+provider,FontSize=13,TextWrapping=TextWrapping.Wrap};
         _phase=UiKit.Text("Подготовка проверки подключения…",13,true);
         _phase.Name="ConnectionDiagnosticPhase";
-        _time=new TextBlock{FontSize=12};
+        _time=new TextBlock{FontSize=12,TextWrapping=TextWrapping.Wrap};
+        _counters=new TextBlock{Name="ConnectionDiagnosticCounters",FontSize=12,TextWrapping=TextWrapping.Wrap};
         _progress=new ProgressBar{Name="ConnectionDiagnosticProgress",Height=5,IsIndeterminate=true};
         _log=new SelectableTextBlock{Name="ConnectionDiagnosticLog",FontSize=12,TextWrapping=TextWrapping.Wrap,
             Margin=new Thickness(9)};
@@ -65,7 +73,7 @@ internal sealed class ConnectionDiagnosticWindow : Window
 
         var header=UiKit.Stack(7);
         header.Children.Add(heading);header.Children.Add(target);
-        header.Children.Add(_phase);header.Children.Add(_time);header.Children.Add(_progress);
+        header.Children.Add(_phase);header.Children.Add(_time);header.Children.Add(_counters);header.Children.Add(_progress);
         var root=new Grid{RowDefinitions=new RowDefinitions("Auto,*,Auto"),RowSpacing=12,Margin=new Thickness(14)};
         root.Children.Add(header);
         Grid.SetRow(_logFrame,1);root.Children.Add(_logFrame);
@@ -75,6 +83,7 @@ internal sealed class ConnectionDiagnosticWindow : Window
         ActualThemeVariantChanged+=(_,_)=>ApplyPalette();
         Append(UiLang.T("Подготовка проверки подключения…"));
         Append(UiLang.T("Только чтение: проверяются доступ, авторизация и облачный каталог."));
+        _counters.Text=UiLang.T("Ожидание данных транспорта…");
         UpdateTime();
         _timer.Tick+=(_,_)=>UpdateTime();
 
@@ -140,46 +149,55 @@ internal sealed class ConnectionDiagnosticWindow : Window
         Stage(UiLang.T("Отмена проверки…"));
     }
 
-    internal static string OperationText(CloudApi.CloudOperationPhase phase)=>UiLang.T(phase switch
+    private void ReportOperation(CloudApi.CloudOperationUpdate update)
     {
-        CloudApi.CloudOperationPhase.Queued=>"Ожидание доступа к подключению…",
-        CloudApi.CloudOperationPhase.Running=>"Проверяется доступ, авторизация и облачный каталог…",
-        CloudApi.CloudOperationPhase.Retrying=>"Повторная попытка подключения…",
-        CloudApi.CloudOperationPhase.Completed=>"Ответ получен, обработка результатов…",
-        CloudApi.CloudOperationPhase.Failed=>"Ошибка проверки подключения",
-        CloudApi.CloudOperationPhase.Cancelled=>"Транспорт подтвердил отмену",
-        _=>"Проверка"
-    });
+        // The package observer is synchronous and runs under its own locks.
+        // Only enqueue here; all rendering happens on the dispatcher.
+        _updates.Enqueue(update);
+        if(Interlocked.Exchange(ref _drainScheduled,1)==0)
+            Dispatcher.UIThread.Post(DrainUpdates);
+    }
 
-    private void ReportOperation(CloudApi.CloudOperationEvent progress)
-        =>Dispatcher.UIThread.Post(()=>
-        {
-            if(_finished || _closed)return;
-            var text=OperationText(progress.Phase);
-            if(progress.Attempt>1)text+=" ("+progress.Attempt+")";
-            if(progress.Issue is { } issue)text+=" ["+issue.Code+"] "+issue.Message;
-            // Never revert to a running phase after the user requested cancellation.
-            if(_cancel.IsCancellationRequested)Append(text);
-            else Stage(text);
-        });
-
-    private static string StepText(CloudApi.CloudDiagnosticStep step)
+    private void ShowStep(CloudApi.CloudDiagnosticStep step)
     {
-        var label=step.Code switch
+        if(_steps.TryGetValue(step.Code,out var previous) && previous==step)return;
+        _steps[step.Code]=step;
+        Append(CloudOperationPresentation.StepText(step));
+    }
+
+    private void DrainUpdates()
+    {
+        Interlocked.Exchange(ref _drainScheduled,0);
+        while(_updates.TryDequeue(out var update))
         {
-            "CONFIGURATION"=>"Конфигурация",
-            "CONNECTION_AND_AUTHENTICATION"=>"Подключение и авторизация",
-            "REMOTE_ROOT_LIST"=>"Облачный каталог",
-            _=>step.Code
-        };
-        var state=step.State switch
-        {
-            CloudApi.CloudDiagnosticState.Passed=>"Успешно",
-            CloudApi.CloudDiagnosticState.Failed=>"Ошибка",
-            _=>"Не проверено"
-        };
-        return UiLang.T(label)+" · "+UiLang.T(state)+" ["+step.Code+"]"+
-            (step.Issue is { } issue?" ["+issue.Code+"] "+issue.Message:"");
+            if(_finished || _closed)continue;
+            // Only one read-only diagnostic belongs to this window. IDs and
+            // sequence prevent late/foreign operation events from corrupting it.
+            if(_operationId is null)
+            {
+                if(update.Phase!=CloudApi.CloudOperationPhase.Queued || update.Sequence!=1)continue;
+                _connectionId=update.ConnectionId;_operationId=update.OperationId;
+            }
+            if(update.ConnectionId!=_connectionId || update.OperationId!=_operationId ||
+               update.Sequence<=_sequence)continue;
+            if(_lastUpdate is { } completed && CloudOperationPresentation.Terminal(completed.Phase))continue;
+            var prior=_lastUpdate;
+            _sequence=update.Sequence;_lastUpdate=update;
+            var text=CloudOperationPresentation.StageText(update);
+            _counters.Text=CloudOperationPresentation.Counters(update.Statistics);
+            if(update.DiagnosticStep is { } step)ShowStep(step);
+            var changed=prior is null || prior.Stage!=update.Stage || prior.Phase!=update.Phase ||
+                prior.ActivityEnded!=update.ActivityEnded || prior.Statistics.Attempts!=update.Statistics.Attempts;
+            if(changed)
+            {
+                if(update.Issue is { } issue)text+=" ["+issue.Code+"] "+issue.Message;
+                // Once cancellation is requested do not return to a running
+                // heading, but keep logging completed and interrupted steps.
+                if(_cancel.IsCancellationRequested)Append(text);
+                else Stage(text);
+            }
+            else if(!_cancel.IsCancellationRequested)_phase.Text=text;
+        }
     }
 
     internal async Task RunAsync()
@@ -192,14 +210,22 @@ internal sealed class ConnectionDiagnosticWindow : Window
         string summary;
         try
         {
-            var report=await Task.Run(()=>_run(ReportOperation,token),token);
-            token.ThrowIfCancellationRequested();
-            foreach(var step in report.Steps)Append(StepText(step));
+            // Let the detailed API return its partial report even when the
+            // token was cancelled before the worker obtained a queue lease.
+            var report=await Task.Run(()=>_run(ReportOperation,token));
+            DrainUpdates();
+            foreach(var step in report.Steps)ShowStep(step);
+            if(report.OperationStatistics is { } statistics)
+            {
+                _counters.Text=CloudOperationPresentation.Counters(statistics);
+                Append(CloudOperationPresentation.Statistics(statistics));
+            }
             var issue=report.Status.Issue;
-            summary=issue is null && report.Status.Availability==CloudApi.CloudAvailability.Available
+            summary=report.WasCancelled?UiLang.T("Проверка подключения отменена"):
+                issue is null && report.Status.Availability==CloudApi.CloudAvailability.Available
                 ?UiLang.T("Подключение и облачный каталог проверены")
                 :UiErrorDisplay.PresentCloud(new ReplicaStatus{ProblemCode=issue?.Code??"UNKNOWN",Error=issue?.Message});
-            if(issue is not null && issue.Action!=CloudApi.CloudRecoveryAction.None)
+            if(!report.WasCancelled && issue is not null && issue.Action!=CloudApi.CloudRecoveryAction.None)
                 Append(UiErrorDisplay.Present(issue.Action.ToString()));
             if(_cliLogDirectory is not null)Append("CLI logs: "+_cliLogDirectory());
         }
@@ -215,6 +241,7 @@ internal sealed class ConnectionDiagnosticWindow : Window
         // Closing/restarting the dialog cannot leave an unobserved worker.
         try{await _cancelCallbacks;}
         catch(Exception){Append(UiLang.T("Завершение отмены сопровождалось ошибкой."));}
+        DrainUpdates();
         _finished=true;
         _timer.Stop();_elapsed.Stop();_stageElapsed.Stop();
         _cancel.Dispose();
