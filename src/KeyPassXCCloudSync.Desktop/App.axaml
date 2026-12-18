@@ -24,6 +24,31 @@
           <SolidColorBrush x:Key="KpRowMarkedBrush" Color="#cce1f8" />
           <SolidColorBrush x:Key="KpRowMarkedHoverBrush" Color="#b6d6f8" />
           <SolidColorBrush x:Key="KpZebraBrush" Color="#eef3f8" />
+          <SolidColorBrush x:Key="KpControlAccentBrush" Color="#2b68b6" />
+          <SolidColorBrush x:Key="KpControlHoverBrush" Color="#e6f0fc" />
+          <SolidColorBrush x:Key="KpControlSelectedBrush" Color="#dbeafe" />
+          <SolidColorBrush x:Key="KpPrimaryButtonBrush" Color="#2b68b6" />
+          <SolidColorBrush x:Key="KpPrimaryButtonHoverBrush" Color="#3479cb" />
+          <SolidColorBrush x:Key="KpPrimaryButtonPressedBrush" Color="#235695" />
+          <SolidColorBrush x:Key="KpDangerButtonBrush" Color="#b42318" />
+          <SolidColorBrush x:Key="KpDangerButtonHoverBrush" Color="#cf3026" />
+          <SolidColorBrush x:Key="KpDangerButtonPressedBrush" Color="#922016" />
+          <SolidColorBrush x:Key="FlyoutPresenterBackground" Color="#ffffff" />
+          <SolidColorBrush x:Key="FlyoutBorderThemeBrush" Color="#ced4dc" />
+          <!-- Neutral, system-like tray menu palette; separate from blue cards. -->
+          <SolidColorBrush x:Key="MenuFlyoutPresenterBackground" Color="#FAFAFA" />
+          <SolidColorBrush x:Key="MenuFlyoutPresenterBorderBrush" Color="#C8C8C8" />
+          <SolidColorBrush x:Key="MenuFlyoutItemForeground" Color="#202020" />
+          <SolidColorBrush x:Key="MenuFlyoutItemForegroundPointerOver" Color="#202020" />
+          <SolidColorBrush x:Key="MenuFlyoutItemForegroundPressed" Color="#202020" />
+          <SolidColorBrush x:Key="MenuFlyoutItemForegroundDisabled" Color="#757575" />
+          <SolidColorBrush x:Key="MenuFlyoutItemBackgroundPointerOver" Color="#E5E5E5" />
+          <SolidColorBrush x:Key="MenuFlyoutItemBackgroundPressed" Color="#D9D9D9" />
+          <SolidColorBrush x:Key="MenuFlyoutItemBackgroundDisabled" Color="Transparent" />
+          <SolidColorBrush x:Key="TrayMenuStatusBrush" Color="#404040" />
+          <SolidColorBrush x:Key="TrayMenuSeparatorBrush" Color="#D2D2D2" />
+          <SolidColorBrush x:Key="ComboBoxDropDownBackground" Color="#ffffff" />
+          <SolidColorBrush x:Key="ComboBoxDropDownBorderBrush" Color="#ced4dc" />
         </ResourceDictionary>
         <ResourceDictionary x:Key="Dark">
           <SolidColorBrush x:Key="KpWindowBrush" Color="#081524" />
@@ -43,12 +68,51 @@
           <SolidColorBrush x:Key="KpRowMarkedBrush" Color="#2a5075" />
           <SolidColorBrush x:Key="KpRowMarkedHoverBrush" Color="#37638d" />
           <SolidColorBrush x:Key="KpZebraBrush" Color="#1d3246" />
+          <SolidColorBrush x:Key="KpControlAccentBrush" Color="#567A9C" />
+          <SolidColorBrush x:Key="KpControlHoverBrush" Color="#23384d" />
+          <SolidColorBrush x:Key="KpControlSelectedBrush" Color="#213347" />
+          <SolidColorBrush x:Key="KpPrimaryButtonBrush" Color="#405f7d" />
+          <SolidColorBrush x:Key="KpPrimaryButtonHoverBrush" Color="#4b6d8e" />
+          <SolidColorBrush x:Key="KpPrimaryButtonPressedBrush" Color="#344f69" />
+          <SolidColorBrush x:Key="KpDangerButtonBrush" Color="#b42318" />
+          <SolidColorBrush x:Key="KpDangerButtonHoverBrush" Color="#cd3329" />
+          <SolidColorBrush x:Key="KpDangerButtonPressedBrush" Color="#961f17" />
+          <SolidColorBrush x:Key="FlyoutPresenterBackground" Color="#13273b" />
+          <SolidColorBrush x:Key="FlyoutBorderThemeBrush" Color="#31475f" />
+          <!-- Neutral, system-like tray menu palette; separate from blue cards. -->
+          <SolidColorBrush x:Key="MenuFlyoutPresenterBackground" Color="#202020" />
+          <SolidColorBrush x:Key="MenuFlyoutPresenterBorderBrush" Color="#4A4A4A" />
+          <SolidColorBrush x:Key="MenuFlyoutItemForeground" Color="#F1F1F1" />
+          <SolidColorBrush x:Key="MenuFlyoutItemForegroundPointerOver" Color="#F1F1F1" />
+          <SolidColorBrush x:Key="MenuFlyoutItemForegroundPressed" Color="#FFFFFF" />
+          <SolidColorBrush x:Key="MenuFlyoutItemForegroundDisabled" Color="#9B9B9B" />
+          <SolidColorBrush x:Key="MenuFlyoutItemBackgroundPointerOver" Color="#363636" />
+          <SolidColorBrush x:Key="MenuFlyoutItemBackgroundPressed" Color="#404040" />
+          <SolidColorBrush x:Key="MenuFlyoutItemBackgroundDisabled" Color="Transparent" />
+          <SolidColorBrush x:Key="TrayMenuStatusBrush" Color="#D8D8D8" />
+          <SolidColorBrush x:Key="TrayMenuSeparatorBrush" Color="#494949" />
+          <SolidColorBrush x:Key="ComboBoxDropDownBackground" Color="#13273b" />
+          <SolidColorBrush x:Key="ComboBoxDropDownBorderBrush" Color="#31475f" />
         </ResourceDictionary>
         </ResourceDictionary.ThemeDictionaries>
+        <!-- The Fluent ComboBox popup uses local DynamicResource values. -->
+        <Thickness x:Key="ComboBoxDropdownContentMargin">0</Thickness>
+        <Thickness x:Key="ComboBoxDropdownBorderPadding">0</Thickness>
+        <Thickness x:Key="ComboBoxDropdownBorderThickness">1</Thickness>
       </ResourceDictionary>
     </Application.Resources>
   <Application.Styles>
-    <FluentTheme />
+    <FluentTheme DensityStyle="Compact">
+      <FluentTheme.Palettes>
+        <ColorPaletteResources x:Key="Light" Accent="#2b68b6" RegionColor="#f3f4f7"
+                               BaseHigh="#182B40" BaseMedium="#64788D"
+                               ChromeLow="#e8edf4" ChromeMedium="#ced4dc" />
+        <ColorPaletteResources x:Key="Dark" Accent="#567A9C" RegionColor="#081524"
+                               BaseHigh="#E9F0F9" BaseMedium="#A2B6C9"
+                               ChromeLow="#20384e" ChromeMedium="#31475f" />
+      </FluentTheme.Palettes>
+    </FluentTheme>
+    <StyleInclude Source="avares://KeyPassXCCloudSync/Styles/CardPrintControls.axaml" />
     <StyleInclude Source="avares://KeyPassXCCloudSync/Styles/CardPrintTabs.axaml" />
   </Application.Styles>
 </Application>

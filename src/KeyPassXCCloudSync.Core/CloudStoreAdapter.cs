@@ -137,11 +137,16 @@ internal static class CloudStoreFactory
                 "Cloud authentication was not confirmed");
     }
 
-    internal static async Task<CloudDiagnosticReport> DiagnoseAsync(AppOptions settings,CloudOptions cloud,CancellationToken ct)
+    internal static async Task<CloudDiagnosticReport> DiagnoseAsync(AppOptions settings,CloudOptions cloud,
+        CancellationToken ct,Action<CloudOperationEvent>? progress=null)
     {
         // Unlike the protocol adapter, a diagnostic is rooted at the configured folder.
+        // The package exposes safe, structured operation events and accepts cancellation
+        // while waiting for the provider/session gate, as well as during network I/O.
+        ct.ThrowIfCancellationRequested();
         await using var connection=CloudTransportFactory.Create(
-            Options(settings,cloud) with {RemotePrefix=cloud.RemoteDirectory},Services());
+            Options(settings,cloud) with {RemotePrefix=cloud.RemoteDirectory},
+            Services() with {OperationEvents=progress});
         return await connection.DiagnoseAsync(extended:true,ct:ct).ConfigureAwait(false);
     }
 

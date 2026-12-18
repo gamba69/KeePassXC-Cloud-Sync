@@ -2,11 +2,14 @@ using System.Net;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using KeePassXC.CloudTransport;
+using PackageException=KeePassXC.CloudTransport.CloudTransportException;
+using PackageFailureKind=KeePassXC.CloudTransport.CloudFailureKind;
 
 namespace KeyPassXCCloudSync;
 
 internal sealed record ProtonCliRelease(Version Version,Uri Download,string Sha512);
-internal sealed record ProtonCliStatus(string State="idle",string Current="",string Latest="",string Path="",string Error="");
+internal sealed record ProtonCliStatus(string State="idle",string Current="",string Latest="",string Path="",string Error="",
+    string Stage="",string ErrorCode="");
 
 // The proton.me index is the only release and digest authority. Nothing is
 // downloaded from GitHub mirrors or inferred from an untrusted version string.
@@ -72,7 +75,8 @@ internal static class ProtonCliUpdater
     {
         if(!File.Exists(path))return null;
         var info=await ProtonCliRuntime.InspectAsync(path,ct);
-        if(!info.Compatible)throw new InvalidDataException("Unsupported Proton CLI version: "+info.Version);
+        if(!info.Compatible)throw new PackageException("CLI_UNSUPPORTED_VERSION",PackageFailureKind.Configuration,
+            "Unsupported Proton CLI version: "+info.Version);
         return Version.Parse(info.Version);
     }
 
@@ -112,26 +116,47 @@ internal static class ProtonCliUpdater
             {
                 Status=new("missing");return;
             }
-            Status=new("checking",Path:paths[0]);
+            Status=new("checking",Path:paths[0],Stage:"release-index");
             Changed?.Invoke();
             var remote=await LatestAsync(ct);
             ProtonCliStatus? firstCurrent=null,firstExternal=null;
             foreach(var path in paths)
             {
-                var local=await ReadVersionAsync(path,ct);
+                Status=new("checking",Latest:remote.Version.ToString(),Path:path,Stage:"installed-version");
+                Changed?.Invoke();
+                var local=await ReadVersionAsync(path,ct)??throw new PackageException("CLI_MISSING",
+                    PackageFailureKind.Configuration,"Selected Proton CLI executable no longer exists");
                 var external=!string.Equals(path,ProtonCliLocator.ManagedPath,StringComparison.OrdinalIgnoreCase) &&
                     IsExplicitExternal(configPath,path);
                 var state=new ProtonCliStatus(remote.Version>local?(external?"external":"available"):"current",
-                    local?.ToString()??"",remote.Version.ToString(),path);
+                    local.ToString(),remote.Version.ToString(),path);
                 if(state.State=="available") {Status=state;return;}
                 if(state.State=="external")firstExternal??=state;
                 else firstCurrent??=state;
             }
             Status=firstExternal??firstCurrent??new("missing");
         }
-        catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}
-        catch(Exception ex){Status=new("error",Path:Status.Path,Error:ex.Message);}
+        catch(OperationCanceledException) when(ct.IsCancellationRequested)
+        {Status=Status with {State="cancelled"};throw;}
+        catch(Exception ex){Status=CheckFailure(Status,ex);}
         finally{Operations.Release();Changed?.Invoke();}
+    }
+
+    // Keep the exact stage, executable and known version information. A CLI
+    // parser failure is not evidence that the installed binary is too old.
+    internal static ProtonCliStatus CheckFailure(ProtonCliStatus current,Exception error)
+    {
+        var code=error switch
+        {
+            PackageException {Code:"CLI_INCOMPATIBLE"} typed when
+                typed.Message=="CLI version output was not recognized"=>"CLI_VERSION_UNRECOGNIZED",
+            PackageException typed=>typed.Code,
+            TimeoutException or OperationCanceledException=>"OPERATION_TIMEOUT",
+            HttpRequestException=>"HTTP_TRANSPORT_FAILURE",
+            InvalidDataException when current.Stage=="release-index"=>"CLI_RELEASE_INDEX_INVALID",
+            _=>"CLI_CHECK_FAILED"
+        };
+        return current with {State="error",Error=error.Message,ErrorCode=code};
     }
 
     // The shared runtime owns the verified download, lock, installation and rollback.

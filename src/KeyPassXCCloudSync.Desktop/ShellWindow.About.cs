@@ -211,13 +211,12 @@ internal sealed partial class ShellWindow : Window
             new ComboBoxItem{Content=UiLang.T("Всего"),Tag="all"}
         };
         var period=new ComboBox{Name="AboutPerformancePeriod",ItemsSource=periods,
-            SelectedIndex=0,MinWidth=100,MinHeight=29};
+            SelectedIndex=0,MinWidth=100};
         Grid.SetColumn(period,1);header.Children.Add(period);
         // The refresh handler closes over the table. Initialize it BEFORE
         // creating the delegate to satisfy definite-assignment analysis.
         var table=new ContentControl();
         var refresh=Action(UiLang.T("Обновить"),()=>RefreshPerformance(),icon:"refresh");
-        refresh.MinHeight=29;refresh.Padding=new Thickness(7,3);
         Grid.SetColumn(refresh,2);header.Children.Add(refresh);
         stack.Children.Add(header);
         stack.Children.Add(table);

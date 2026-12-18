@@ -307,20 +307,15 @@ internal sealed partial class ShellWindow : Window
                 ToolTip.SetTip(later,UiLang.T("Напомнить через 24 часа"));
                 commands.Children.Add(later);
             }
-            // Keep all cloud action buttons on one row inside the narrower card.
-            foreach(var button in commands.Children.OfType<Button>())
-                button.Padding=new Thickness(8,7);
+            // The shared compact style keeps cloud actions on one row.
             actions=commands;
         }
         var refresh=new Button
         {
             Content=UiKit.IconGlyph("refresh",16),
-            Width=29,Height=29,MinWidth=29,MinHeight=29,
-            Padding=new Thickness(3),
-            HorizontalContentAlignment=HorizontalAlignment.Center,
-            VerticalContentAlignment=VerticalAlignment.Center,
             IsEnabled=_app.Engine?.SyncEnabled==true
         };
+        refresh.Classes.Add("icon-tool");
         ToolTip.SetTip(refresh,UiLang.T("Синхронизировать сейчас"));
         refresh.Click+=(_,_)=>
         {
@@ -352,8 +347,6 @@ internal sealed partial class ShellWindow : Window
             var buttons=Row(Action("Переименовать",()=>_=RenameComputerAsync(pc)));
             if(!self)buttons.Children.Add(Action("Удалить компьютер",()=>_=RemoveComputerAsync(pc.Id,false)));
             buttons.Spacing=6;
-            foreach(var button in buttons.Children.OfType<Button>())
-                button.Padding=new Thickness(8,7);
             actions=buttons;
         }
         return EntityCard(pc.Name,status,pc.Active?(self?Good:Secondary):Secondary,
@@ -389,7 +382,7 @@ internal sealed partial class ShellWindow : Window
     internal const double OverviewPathPreferredWidth=260;
     internal const double OverviewTimestampReserveWidth=145;
     internal const double OverviewActionWidth=188;
-    internal const double OverviewActionHeight=40;
+    internal const double OverviewActionHeight=29;
     internal const double OverviewMetadataMaxWidth=OverviewPathPreferredWidth+
         OverviewTimestampReserveWidth*2+24;
     internal static double OverviewAvailablePathWidth(double width,double statusWidth)
@@ -791,9 +784,7 @@ internal sealed partial class ShellWindow : Window
             root.Children.Add(Card(Action("Присоединиться заново",()=>_=RejoinAsync(),true)));
         else if(pcs.Any(c=>c.Id==_state?.InstallationId && c.Active))
         {
-            var danger=Action("Покинуть синхронизацию",()=>_=RemoveComputerAsync(_state!.InstallationId,true),true);
-            danger.Background=new SolidColorBrush(Color.Parse("#BB3548"));
-            danger.Foreground=Brushes.White;
+            var danger=UiKit.Button("Покинуть синхронизацию",()=>_=RemoveComputerAsync(_state!.InstallationId,true),danger:true);
             root.Children.Add(Section("Опасная операция",danger,
                 "При выходе этот компьютер прекращает синхронизацию и очищает собственные секреты KeyPassXC Cloud Sync. KDBX остаётся на месте."));
         }
@@ -1128,18 +1119,12 @@ internal sealed partial class ShellWindow : Window
             var cfg=_app.Engine?.Current;
             var cloud=cfg?.Clouds.FirstOrDefault(c=>c.CloudId==cloudId);
             if(cfg is null || cloud is null)return;
-            var report=await CloudStoreFactory.DiagnoseAsync(cfg,cloud,CancellationToken.None);
-            var issue=report.Status.Issue;
-            var summary=issue is null && report.Status.Availability==KeePassXC.CloudTransport.CloudAvailability.Available
-                ?UiLang.T("Подключение и облачный каталог проверены")
-                :UiErrorDisplay.PresentCloud(new ReplicaStatus{ProblemCode=issue?.Code??"UNKNOWN",Error=issue?.Message});
-            if(issue is not null && issue.Action!=KeePassXC.CloudTransport.CloudRecoveryAction.None)
-                summary+="\n"+UiErrorDisplay.Present(issue.Action.ToString());
-            var diagnostic=string.Join("\n",report.Steps.Select(step=>step.Code+": "+step.State+
-                (step.Issue is { } failure?" ["+failure.Code+"] "+failure.Message:"")));
-            if(cloud.Provider=="ProtonDrive")
-                diagnostic+="\n\nCLI logs: "+CloudStoreFactory.ProtonDataDirectory(cfg,cloud);
-            await MessageDialog.Info(this,"Диагностика подключения",summary,diagnostics:diagnostic);
+            // The window starts the read-only check after it opens. The same
+            // window retains live progress, cancellation and the final report.
+            var window=new ConnectionDiagnosticWindow(cloud.Name,cloud.Provider,cloud.TimeoutSeconds,
+                (progress,ct)=>CloudStoreFactory.DiagnoseAsync(cfg,cloud,ct,progress),
+                cloud.Provider=="ProtonDrive"?()=>CloudStoreFactory.ProtonDataDirectory(cfg,cloud):null);
+            await window.ShowDialog(this);
         }
         catch(Exception e){await MessageDialog.Info(this,"Диагностика подключения",UiErrorDisplay.Present(e));}
         finally{_diagnosingClouds.Remove(cloudId);}

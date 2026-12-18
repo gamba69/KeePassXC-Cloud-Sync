@@ -5,6 +5,7 @@ using Avalonia.Media;
 using Avalonia.Styling;
 using Avalonia.LogicalTree;
 using KeyPassXCCloudSync;
+using CloudApi=KeePassXC.CloudTransport;
 
 // This is an isolated headless UI-structure smoke test. No KDBX, secrets,
 // cloud network access, or background synchronization is ever started.
@@ -206,6 +207,7 @@ internal static class Program
                 CloudHealthPresentation.Severity(new AppState{Result="CONFLICT"},normalClouds,false)
                     ==BrandStatus.Error);
             Pass("cloud health states and stable tray severity");
+            CheckTrayHeader();
 
             // A saved last-stage notification is not evidence that a provider
             // is still running after its live activity has ended.
@@ -344,6 +346,14 @@ internal static class Program
             shell.NavigateTo(0);
             CheckOverviewStatusBar(shell);
             Pass("Overview: full status text, readable actions and adaptive metadata");
+            shell.NavigateTo(3);
+            var settingsChecks=ActivePage(shell).GetLogicalDescendants().OfType<CheckBox>().ToArray();
+            Check("settings checkboxes use compact Card Print style",settingsChecks.Length>0 &&
+                settingsChecks.All(box=>box.MinHeight==24 && box.FontSize==12));
+            var settingsInputs=ActivePage(shell).GetLogicalDescendants().OfType<TextBox>().ToArray();
+            Check("settings inputs use compact Card Print style",settingsInputs.Length>0 &&
+                settingsInputs.All(box=>box.MinHeight==26 && box.FontSize==12 &&
+                    box.Padding.Left==6 && box.Padding.Top==3));
             shell.NavigateTo(5);
             var historyRows=ActivePage(shell).GetLogicalDescendants().OfType<Grid>()
                 .Where(x=>x.Name is not null &&
@@ -511,6 +521,7 @@ internal static class Program
             {
                 app.RequestedThemeVariant=theme;
                 shell.RefreshTheme();
+                CheckShellBackground(shell,theme);
                 for(var page=0;page<pageHeadings.Length;page++)
                 {
                     // Each page is built synchronously. Do not require a paint or
@@ -521,6 +532,20 @@ internal static class Program
                     Pass(theme+" / page "+page);
                 }
             }
+            // State arrival during a gesture must not replace the control tree.
+            shell.NavigateTo(0);
+            var beforeGesture=ActivePage(shell);
+            shell.BeginPageInteraction();
+            shell.UpdateStatus(new AppState());
+            shell.UpdateStatus(new AppState());
+            Check("status updates retain pressed page",ReferenceEquals(beforeGesture,ActivePage(shell)));
+            shell.EndPageInteraction();
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Check("deferred page refresh completes after release",!ReferenceEquals(beforeGesture,ActivePage(shell)));
+            CheckTrayMenuTypography();
+            CheckTrayMenuArtwork();
+            CheckConnectionDiagnosticCancellation();
+            CheckNativeButtonClicks();
             Check("history works without a saved INI",!File.Exists(path));
             Check("synchronization never started",!app.HasRunningEngine);
             Pass("first-run isolation");
@@ -545,6 +570,250 @@ internal static class Program
         Console.Out.Flush();
         return 0;
     }
+
+    private static void CheckTrayHeader()
+    {
+        var previous=UiLang.Selected;
+        try
+        {
+            foreach(var lang in new[]{"ru","uk","en"})
+            {
+                UiLang.Use(lang);
+                var menu=GuiApp.CreateTrayHeader(out _,out var status);
+                var version=typeof(ShellWindow).Assembly.GetName().Version?.ToString(3)??"unknown";
+                Check("two independent tray header rows "+lang,
+                    menu.Items.Count==3 &&
+                    menu.Items[0] is NativeMenuItem title && !title.IsEnabled &&
+                    title.Header=="KeyPassXC Cloud Sync "+version &&
+                    ReferenceEquals(menu.Items[1],status) && !status.IsEnabled &&
+                    menu.Items[2] is NativeMenuItemSeparator);
+                foreach(var (label,compact) in new[]
+                {
+                    ("Конфликт версий","Конфликт версий"),
+                    ("Ошибка / облака недоступны","Ошибка"),
+                    ("Часть облаков требует внимания","Требуется внимание"),
+                    ("KDBX на паузе · топология активна","KDBX на паузе"),
+                    ("Передача изменений","Передача изменений"),
+                    ("Синхронизировано","Синхронизировано"),
+                    ("Ожидание проверки","Ожидание проверки"),
+                    ("Требуется настройка","Требуется настройка")
+                })
+                {
+                    // Test the longest actual translated state text independently
+                    // of the product/version and a realistic multi-cloud count.
+                    status.Header=GuiApp.FormatTrayMenuStatus(label,99,100);
+                    Check("complete localized tray status "+lang+" "+label,
+                        status.Header=="99/100 "+UiLang.T("облаков")+" · "+UiLang.T(compact));
+                    var text=new TextBlock{Text=status.Header,FontSize=16,TextWrapping=TextWrapping.NoWrap};
+                    text.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));
+                    Check("compact tray status text "+lang+" "+label,
+                        text.DesiredSize.Width>0 && text.DesiredSize.Width<=400);
+                }
+            }
+        }
+        finally{UiLang.Use(previous);}
+        Pass("separate tray version and localized cloud status");
+    }
+
+    private static void CheckTrayMenuTypography()
+    {
+        foreach(var theme in new[]{ThemeVariant.Light,ThemeVariant.Dark})
+        {
+            // Win32 TrayIcon passes NativeMenu.Items to this presenter. Host
+            // the same presenter headlessly without registering a tray icon.
+            var menu=GuiApp.CreateTrayHeader(out var title,out var status);
+            using var brand=TrayMenuArtwork.Render("brand",theme==ThemeVariant.Dark,true);
+            title.Icon=brand;
+            status.Header=GuiApp.FormatTrayMenuStatus("Часть облаков требует внимания",3,4);
+            menu.Items.Add(new NativeMenuItem(UiLang.T("Синхронизировать сейчас")));
+            var presenter=new MenuFlyoutPresenter{ItemsSource=menu.Items};
+            var window=new Window{Content=presenter,Width=420,Height=220,RequestedThemeVariant=theme};
+            try
+            {
+                window.Show();
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                Check("compact tray presenter typography "+theme,presenter.FontSize==12);
+                Check("rectangular neutral tray popup "+theme,
+                    presenter.CornerRadius.TopLeft==0 && presenter.CornerRadius.BottomRight==0 &&
+                    presenter.Background is SolidColorBrush trayBackground &&
+                    trayBackground.Color==Color.Parse(theme==ThemeVariant.Dark?"#202020":"#FAFAFA"));
+                // Resolve each native item directly to its generated container
+                // after layout. No shell-wide or visual-tree traversal.
+                // Avalonia 12 derives NativeMenuItemSeparator from NativeMenuItem.
+                // Separators are not text rows and must be explicitly excluded.
+                var entries=menu.Items.OfType<NativeMenuItem>()
+                    .Where(item=>item is not NativeMenuItemSeparator).ToArray();
+                Check("three tray text entries and one separator "+theme,
+                    entries.Length==3 && menu.Items.Count==4 &&
+                    menu.Items.Count(item=>item is NativeMenuItemSeparator)==1);
+                foreach(var entry in entries)
+                    Check("compact tray row typography "+theme+" "+entry.Header,
+                        presenter.ContainerFromItem(entry) is MenuItem item && item.FontSize==12 &&
+                        item.CornerRadius.TopLeft==0);
+            }
+            finally{window.Close();}
+        }
+        Pass("system-sized tray typography in both themes");
+    }
+
+    private static SkiaSharp.SKBitmap DecodeArtwork(Avalonia.Media.Imaging.Bitmap bitmap)
+    {
+        using var stream=new MemoryStream();
+        bitmap.Save(stream,Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
+        stream.Position=0;
+        return SkiaSharp.SKBitmap.Decode(stream)??throw new Exception("Cannot decode tray icon");
+    }
+
+    private static (int Left,int Top,int Right,int Bottom) ArtworkBounds(SkiaSharp.SKBitmap image)
+    {
+        int left=image.Width,top=image.Height,right=-1,bottom=-1;
+        for(var y=0;y<image.Height;y++)
+            for(var x=0;x<image.Width;x++)
+                if(image.GetPixel(x,y).Alpha>32)
+                {
+                    left=Math.Min(left,x);top=Math.Min(top,y);
+                    right=Math.Max(right,x);bottom=Math.Max(bottom,y);
+                }
+        return (left,top,right,bottom);
+    }
+
+    private static void CheckTrayMenuArtwork()
+    {
+        foreach(var dark in new[]{false,true})
+            foreach(var key in new[]{"brand","open","sync","update","exit"})
+            foreach(var enabled in key=="update"?new[]{false,true}:new[]{true})
+            {
+                using var icon=TrayMenuArtwork.Render(key,dark,enabled);
+                Check("tray artwork uses full pixel coordinates "+dark+" "+key,
+                    icon.PixelSize.Width==32 && icon.PixelSize.Height==32 &&
+                    Math.Abs(icon.Size.Width-32)<0.1 && Math.Abs(icon.Size.Height-32)<0.1);
+                using var original=DecodeArtwork(icon);
+                var source=ArtworkBounds(original);
+                Check("nonempty tray artwork "+dark+" "+key,
+                    source.Right>source.Left && source.Bottom>source.Top);
+
+                // Exercise the real Avalonia Image renderer as used by the
+                // native MenuItem, not just the unscaled source PNG. The 16-DIP
+                // destination must preserve the complete source silhouette.
+                var image=new Image{Source=icon,Width=16,Height=16,Stretch=Stretch.Uniform};
+                image.Measure(new Size(16,16));
+                image.Arrange(new Rect(0,0,16,16));
+                using var target=new Avalonia.Media.Imaging.RenderTargetBitmap(new PixelSize(16,16));
+                using(var context=target.CreateDrawingContext())image.Render(context);
+                using var rendered=DecodeArtwork(target);
+                var actual=ArtworkBounds(rendered);
+                Check("entire tray artwork survives 16-DIP scaling "+dark+" "+key,
+                    actual.Right>actual.Left && actual.Bottom>actual.Top &&
+                    Math.Abs(actual.Left-source.Left/2.0)<=2 &&
+                    Math.Abs(actual.Top-source.Top/2.0)<=2 &&
+                    Math.Abs(actual.Right-source.Right/2.0)<=2 &&
+                    Math.Abs(actual.Bottom-source.Bottom/2.0)<=2);
+            }
+        Pass("complete Fluent and application tray artwork, both themes");
+    }
+
+    private static void CheckConnectionDiagnosticCancellation()
+    {
+        using var entered=new ManualResetEventSlim();
+        // The fake provider never accesses the network. It reports a real
+        // operation phase and then waits until the supplied token is cancelled.
+        var window=new ConnectionDiagnosticWindow("Test cloud","WebDAV",120,
+            async (progress,ct)=>
+            {
+                progress(new CloudApi.CloudOperationEvent(Guid.NewGuid(),Guid.NewGuid(),
+                    CloudApi.CloudProvider.WebDav,CloudApi.CloudOperation.Check,
+                    CloudApi.CloudOperationPhase.Running,1,TimeSpan.Zero));
+                entered.Set();
+                await Task.Delay(Timeout.InfiniteTimeSpan,ct);
+                throw new InvalidOperationException("Diagnostic cancellation was ignored");
+            });
+        var controls=((Grid)window.Content!).GetLogicalDescendants().ToArray();
+        var phase=controls.OfType<TextBlock>().Single(x=>x.Name=="ConnectionDiagnosticPhase");
+        var log=controls.OfType<Avalonia.Controls.SelectableTextBlock>().Single(x=>x.Name=="ConnectionDiagnosticLog");
+        var bar=controls.OfType<ProgressBar>().Single(x=>x.Name=="ConnectionDiagnosticProgress");
+        var action=controls.OfType<Button>().Single(x=>x.Name=="ConnectionDiagnosticAction");
+        Check("connection diagnostics is ready before starting provider",
+            !window.IsVisible && !entered.IsSet && bar.IsIndeterminate && action.IsEnabled &&
+            !string.IsNullOrWhiteSpace(log.Text));
+        Task? running=null;
+        try
+        {
+            // Run inside the dispatcher synchronization context, just like Opened.
+            Avalonia.Threading.Dispatcher.UIThread.Post(()=>running=window.RunAsync());
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Check("diagnostic worker started off dispatcher",entered.Wait(TimeSpan.FromSeconds(5)));
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Check("diagnostic phase delivered before completion",
+                phase.Text==ConnectionDiagnosticWindow.OperationText(CloudApi.CloudOperationPhase.Running) &&
+                running is {IsCompleted:false});
+            window.RequestCancellation();
+            Check("diagnostic cancellation immediately disables cancel button",
+                !action.IsEnabled && phase.Text==UiLang.T("Отмена проверки…"));
+            var deadline=System.Diagnostics.Stopwatch.StartNew();
+            while(running is {IsCompleted:false} && deadline.Elapsed<TimeSpan.FromSeconds(5))
+            {
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                Thread.Sleep(10);
+            }
+            Check("diagnostic cancellable operation completed",running is {IsCompletedSuccessfully:true});
+            Check("diagnostics retains log and exposes close after cancellation",
+                phase.Text==UiLang.T("Проверка подключения отменена") && action.IsEnabled &&
+                !bar.IsIndeterminate && !bar.IsVisible &&
+                (log.Text??"").Contains(UiLang.T("Проверка подключения отменена"),StringComparison.Ordinal));
+        }
+        finally{window.RequestCancellation();}
+        Pass("connection diagnostics progress and cancellation without network");
+    }
+
+    private static void CheckShellBackground(ShellWindow shell,ThemeVariant theme)
+    {
+        var expected=ReferenceTabPalette.For(theme==ThemeVariant.Dark).Window;
+        var root=(DockPanel)shell.Content!;
+        var frame=root.Children.OfType<Border>().Single(b=>b.Name=="MainContentFrame");
+        var navigation=root.GetLogicalDescendants().OfType<Grid>()
+            .Single(g=>g.Name=="MainNavigationTabs");
+        Check("shared Card Print window palette "+theme,
+            Application.Current!.TryGetResource("KpWindowBrush",theme,out var brush) &&
+            brush is SolidColorBrush resourceBrush && resourceBrush.Color==expected &&
+            shell.Background is SolidColorBrush window && window.Color==expected &&
+            root.Background is SolidColorBrush rootBrush && rootBrush.Color==expected &&
+            frame.Background is SolidColorBrush frameBrush && frameBrush.Color==expected &&
+            navigation.Background is SolidColorBrush navBrush && navBrush.Color==expected);
+        Pass("consistent window, frame and navigation background "+theme);
+    }
+
+    private static void CheckNativeButtonClicks()
+    {
+        foreach(var theme in new[]{ThemeVariant.Light,ThemeVariant.Dark})
+        {
+            foreach(var (primary,danger) in new[]{(false,false),(true,false),(false,true)})
+            {
+                int clicks=0;
+                var button=UiKit.Button("Test",()=>clicks++,primary,icon:"check",danger:danger);
+                button.Width=120;button.Height=26;
+                button.HorizontalAlignment=Avalonia.Layout.HorizontalAlignment.Center;
+                button.VerticalAlignment=Avalonia.Layout.VerticalAlignment.Center;
+                var window=new Window{Width=240,Height=100,Content=button,RequestedThemeVariant=theme};
+                try
+                {
+                    window.Show();
+                    Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                    var center=button.TranslatePoint(new Point(button.Bounds.Width/2,button.Bounds.Height/2),window)
+                        ??throw new Exception("Cannot locate button hit target");
+                    window.MouseDown(center,Avalonia.Input.MouseButton.Left);
+                    Check("button waits for release "+theme+" "+primary+" "+danger,clicks==0);
+                    window.MouseUp(center,Avalonia.Input.MouseButton.Left);
+                    Check("native button executes on click "+theme+" "+primary+" "+danger,clicks==1);
+                    button.IsEnabled=false;
+                    window.MouseDown(center,Avalonia.Input.MouseButton.Left);
+                    window.MouseUp(center,Avalonia.Input.MouseButton.Left);
+                    Check("disabled button cannot execute "+theme+" "+primary+" "+danger,clicks==1);
+                }
+                finally{window.Close();}
+            }
+        }
+    }
+
     private static void CheckOverviewStatusBar(ShellWindow shell)
     {
         var page=ActivePage(shell);
@@ -600,8 +869,12 @@ internal static class Program
                 toggleContent.Children.Count==2 &&
                 toggleContent.Children[1] is TextBlock toggleLabel &&
                 toggleLabel.Text==UiLang.T("Включить")));
-        Check("overview action buttons keep identical dimensions",
-            ShellWindow.OverviewActionWidth==188 && ShellWindow.OverviewActionHeight==40);
+        Check("overview action buttons keep identical compact dimensions",
+            ShellWindow.OverviewActionWidth==188 && ShellWindow.OverviewActionHeight==29);
+        var compactToggle=buttons.Single(b=>b.Name=="OverviewToggleSync");
+        Check("overview action inherits Card Print compact button style",
+            compactToggle.MinHeight==26 && compactToggle.Padding.Left==8 &&
+            compactToggle.Padding.Top==3 && compactToggle.FontSize==12);
         Check("vault path width shrinks before metadata stacks",
             ShellWindow.OverviewAvailablePathWidth(1250,250)==260 &&
             ShellWindow.OverviewAvailablePathWidth(1200,250)==228 &&
@@ -720,6 +993,9 @@ internal static class Program
                     .Contains(t.Text,StringComparer.Ordinal)));
         var periodSelector=sections?[2].GetLogicalDescendants().OfType<ComboBox>()
             .FirstOrDefault(c=>c.Name=="AboutPerformancePeriod");
+        Check("About performance uses compact Card Print dropdown",
+            periodSelector is {MinHeight:26,FontSize:12} &&
+            periodSelector.Padding.Left==6 && periodSelector.Padding.Top==3);
         Check("About performance starts with Today and offers all four periods",
             periodSelector is {SelectedIndex:0} &&
             periodSelector.ItemsSource is ComboBoxItem[] options &&

@@ -4,6 +4,72 @@ All notable application and repository changes are recorded here, newest first.
 This is the only release-history document. All other documentation describes
 only the latest application behavior.
 
+## [11.0.14] - 2026-12-18
+
+### Fixed
+
+- Preserve full tray icon source bounds by using 96-DPI, 32-pixel artwork in the 16-DIP native menu icon slot; add the original application logo to the version header and regression-test the rendered images.
+- Clarify Proton CLI version-check stages and distinguish an unrecognized version response from an unsupported installed version. Retain the exact selected executable, available release version, and safe technical details with a diagnostic command.
+
+## [11.0.13] - 2026-12-18
+
+### Fixed
+
+- Use the explicit Avalonia 12 PNG encoder options in the tray artwork smoke test to avoid obsolete bitmap serialization overloads under warnings-as-errors.
+
+## [11.0.12] - 2026-12-18
+
+### Improved
+
+- Open a read-only cloud connection diagnostic window immediately with a live operation journal, elapsed and stage timers, configured timeout, cancellation, and final per-step results.
+- Pass the cancellation token and structured CloudTransport operation events through the adapter; keep the UI responsive while waiting for the provider or shared Proton session.
+- Use a neutral rectangular tray menu, readable informational headers, compact monochrome Fluent command icons and distinct disabled-command states.
+- Add isolated diagnostic cancellation, tray palette and artwork smoke checks.
+
+## [11.0.11] - 2026-12-17
+
+### Fixed
+
+- Exclude Avalonia native menu separators from the tray text-row typography test; retain validation of all three text entries and the separator.
+
+## [11.0.10] - 2026-12-17
+
+### Fixed
+
+- Resolve tray menu smoke-test rows directly through the menu presenter item containers, preserving the existing logical-tree build guard and compact menu font.
+
+## [11.0.9] - 2026-12-17
+
+### Improved
+
+- Reduce tray menu typography to 12 DIP (9 pt) for a more system-like Windows menu, retaining the inherited font family and DPI scaling.
+- Cover the compact tray menu font in both themes with a headless presenter smoke check.
+
+## [11.0.8] - 2026-12-17
+
+### Fixed
+
+- Separate the tray product/version header from the localized cloud status and count to prevent horizontal clipping.
+- Use the Card Print window palette for the main content frame, navigation, Fluent region and update progress window instead of the legacy gray-blue background.
+- Add smoke checks for the tray header in all supported languages and the shared light/dark window backgrounds.
+
+## [11.0.7] - 2026-12-17
+
+### Fixed
+
+- Apply compact Card Print text-field metrics and theme-aware disabled and read-only surfaces throughout the desktop UI.
+- Prevent engine-driven page replacement between pointer press and release; retain native release-to-click behavior and keep decorative button content outside the hit-test tree.
+- Add headless pointer-click and deferred-refresh regression checks, plus compact input assertions.
+
+## [11.0.6] - 2026-12-17
+
+### Improved
+
+- Apply the Card Print compact Fluent density and control palette to buttons, checkboxes and dropdowns, including popup and disabled states.
+- Remove oversized button padding and keep compact icon actions and matching header selectors.
+- Display technical diagnostics immediately in selectable, scrollable text instead of a nested disclosure.
+- Extend UI smoke checks for compact controls and the overview action dimensions.
+
 ## [11.0.5] - 2026-12-17
 
 ### Fixed

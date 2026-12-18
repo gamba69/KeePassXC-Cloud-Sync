@@ -7,8 +7,8 @@ namespace KeyPassXCCloudSync;
 // KpTextBrush, KpBorderBrush) and Styles/Compact.axaml (TabItem states).
 // Cloud Sync now uses native TabItem controls, just like the source project.
 // The supplied source styles are in Styles/CardPrintTabs.axaml, and the
-// corresponding brushes are in App.axaml. This helper is only used for
-// navigation-strip background and verification of the reference palette.
+// corresponding brushes are in App.axaml. This helper supplies the shared
+// window and navigation background as well as the reference palette.
 internal static class ReferenceTabPalette
 {
     internal readonly record struct Colors(

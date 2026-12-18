@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
+using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Styling;
 using Avalonia.Threading;
@@ -17,11 +18,12 @@ public sealed partial class GuiApp : Application
     internal EngineHost? Engine;
     internal bool HasRunningEngine=>Engine is not null;
     private TrayIcon? _tray;
-    private NativeMenuItem? _trayStatus;
+    private NativeMenuItem? _trayTitle,_trayStatus;
     private NativeMenuItem? _trayOpen,_traySync,_trayExit,_trayUpdate;
     private bool _updateExitPending;
     internal IDesktopNotifier Notifications { get; private set; } = new UnsupportedDesktopNotifier();
     private readonly Dictionary<string, WindowIcon> _icons=new();
+    private readonly Dictionary<(string Key,bool Dark,bool Enabled),Bitmap> _trayArtwork=new();
     private AppState? _lastTrayState;
     private DispatcherTimer? _trayThemeTimer;
     private bool _lastLightTaskbar;
@@ -155,16 +157,63 @@ public sealed partial class GuiApp : Application
         using var stream=AssetLoader.Open(new Uri($"avares://KeyPassXCCloudSync/Assets/CloudSync_{type}.ico"));
         return _icons[type]=new WindowIcon(stream);
     }
+    // Keep the fixed product/version line separate from the live status.
+    // Native tray menu presenters can cap their width; a single concatenated
+    // header clips longer translations and the cloud count.
+    internal static NativeMenu CreateTrayHeader(out NativeMenuItem title,out NativeMenuItem status)
+    {
+        var menu=new NativeMenu();
+        title=new NativeMenuItem("KeyPassXC Cloud Sync "+BuildInfo.Version){IsEnabled=false};
+        menu.Items.Add(title);
+        status=new NativeMenuItem(UiLang.T("Ожидание проверки")){IsEnabled=false};
+        menu.Items.Add(status);
+        menu.Items.Add(new NativeMenuItemSeparator());
+        return menu;
+    }
+    internal static string FormatTrayMenuStatus(string label,int healthy,int total)
+    {
+        // Use concise menu labels; the tooltip below retains the full detail.
+        var compact=label switch
+        {
+            "Ошибка / облака недоступны"=>"Ошибка",
+            "Часть облаков требует внимания"=>"Требуется внимание",
+            "KDBX на паузе · топология активна"=>"KDBX на паузе",
+            _=>label
+        };
+        return $"{healthy}/{total} {UiLang.T("облаков")} · {UiLang.T(compact)}";
+    }
+
+    private void RefreshTrayMenuIcons()
+    {
+        var dark=ActualThemeVariant==ThemeVariant.Dark;
+        foreach(var (item,key) in new[]{(_trayTitle,"brand"),(_trayOpen,"open"),(_traySync,"sync"),(_trayUpdate,"update"),(_trayExit,"exit")})
+        {
+            if(item is null)continue;
+            var enabled=key=="brand" || item.IsEnabled;
+            var cacheKey=(key,dark,enabled);
+            try
+            {
+                if(!_trayArtwork.TryGetValue(cacheKey,out var bitmap))
+                    _trayArtwork[cacheKey]=bitmap=TrayMenuArtwork.Render(key,dark,enabled);
+                if(!ReferenceEquals(item.Icon,bitmap))item.Icon=bitmap;
+            }
+            catch(Exception)
+            {
+                // Optional artwork must never prevent tray registration or sync.
+                item.Icon=null;
+            }
+        }
+    }
+
     private void SetupTray()
     {
         // A single Avalonia TrayIcon owns the notification-area icon and
         // its theme-aware managed popup menu. Toast delivery does NOT
         // interact with Shell_NotifyIcon or this tray identity.
         Notifications=DesktopPlatform.Current.CreateNotifier();
-        var menu=new NativeMenu();
-        _trayStatus=new NativeMenuItem(UiLang.T("Ожидание проверки")) { IsEnabled=false };
-        menu.Items.Add(_trayStatus);
-        menu.Items.Add(new NativeMenuItemSeparator());
+        var menu=CreateTrayHeader(out var title,out var status);
+        _trayTitle=title;
+        _trayStatus=status;
         _trayOpen=new NativeMenuItem(UiLang.T("Открыть KeyPassXC Cloud Sync"));_trayOpen.Click+=(_,_)=>OpenWindow();
         _traySync=new NativeMenuItem(UiLang.T("Синхронизировать сейчас"));_traySync.Click+=(_,_)=>{if(Engine?.SyncEnabled==true)Engine.Wake();};
         _trayExit=new NativeMenuItem(UiLang.T("Выход"));_trayExit.Click+=(_,_)=>_=RequestExitAsync();
@@ -172,6 +221,7 @@ public sealed partial class GuiApp : Application
         _trayUpdate.Click+=(_,_)=>_=ConfirmTrayUpdateAsync();
         menu.Items.Add(_trayOpen);menu.Items.Add(_traySync);menu.Items.Add(_trayUpdate);
         menu.Items.Add(new NativeMenuItemSeparator());menu.Items.Add(_trayExit);
+        RefreshTrayMenuIcons();
         _lastLightTaskbar=IsLightTaskbar();
         _tray=new TrayIcon{ Icon=NormalTrayIcon(),ToolTipText="KeyPassXC Cloud Sync "+BuildInfo.Version+" · "+UiLang.T("настройка"),Menu=menu};
         _tray.Clicked+=(_,_)=>OpenWindow();
@@ -185,6 +235,7 @@ public sealed partial class GuiApp : Application
         {
             var light=IsLightTaskbar();
             if(light!=_lastLightTaskbar){_lastLightTaskbar=light;UpdateTray(_lastTrayState);}
+            RefreshTrayMenuIcons(); // system app theme and disabled-command changes
         };
         _trayThemeTimer.Start();
     }
@@ -231,6 +282,7 @@ public sealed partial class GuiApp : Application
     {
         RequestedThemeVariant=name switch{"Тёмная"=>ThemeVariant.Dark,"Светлая"=>ThemeVariant.Light,_=>ThemeVariant.Default};
         Shell?.RefreshTheme();
+        RefreshTrayMenuIcons();
     }
     // Windows renders native caption text according to its app-window theme, not
     // Avalonia's RequestedThemeVariant and not the taskbar theme. This setting is
@@ -247,6 +299,7 @@ public sealed partial class GuiApp : Application
     {
         _lastTrayState=state;
         if(_traySync is not null)_traySync.IsEnabled=Engine?.SyncEnabled==true;
+        RefreshTrayMenuIcons();
         var paused=Engine?.SyncEnabled==false;
         // Count configured connections, NOT historical entries in state.json.
         // Old/renamed/deleted clouds may still have cached success/error states.
@@ -277,7 +330,7 @@ public sealed partial class GuiApp : Application
             warning?"Часть облаков требует внимания":
             state?.Result=="SYNCED"?"Синхронизировано":
             File.Exists(ConfigPath)?"Ожидание проверки":"Требуется настройка";
-        if(_trayStatus is not null)_trayStatus.Header="KeyPassXC Cloud Sync "+BuildInfo.Version+" · "+UiLang.T(label)+" · "+healthy+"/"+total+" "+UiLang.T("облаков");
+        if(_trayStatus is not null)_trayStatus.Header=FormatTrayMenuStatus(label,healthy,total);
         var database=Shell?.DatabaseName ?? "KDBX";
         var result=$"KeyPassXC Cloud Sync {BuildInfo.Version} · {UiLang.T(label)}\n{database} · {UiLang.T("облака")} {healthy}/{total}";
         var problem=active.FirstOrDefault(c=>CloudHealthPresentation.RequiresAttention(c.Status.State));

@@ -156,7 +156,7 @@ internal sealed class UpdateOperationWindow : Window
     private void RefreshTheme()
     {
         var dark=ActualThemeVariant==ThemeVariant.Dark;
-        Background=new SolidColorBrush(Color.Parse(dark?"#101821":"#F4F7FB"));
+        Background=new SolidColorBrush(ReferenceTabPalette.For(dark).Window);
         Foreground=new SolidColorBrush(Color.Parse(dark?"#E9F0F9":"#182B40"));
         if(Content is Border border)
         {

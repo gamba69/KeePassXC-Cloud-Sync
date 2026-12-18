@@ -71,6 +71,7 @@ public sealed partial class GuiApp
             _trayUpdate.Header = UiLang.T(UpdateService.IsReady
                 ? (UpdateService.IsReinstallReady?"Восстановить…":"Установить обновление…")
                 : "Обновлений нет");
+            RefreshTrayMenuIcons();
         }
         Shell?.RefreshUpdateStatus();
         if (state.Status=="ready" && !_manualRepairCheck && !_updateDialogActive &&
@@ -124,10 +125,9 @@ public sealed partial class GuiApp
         if(!manual || Shell is not { } shell)return;
         var state=ProtonCliUpdater.Status;
         if(state.State=="available")await OfferProtonCliUpdateAsync(shell);
-        else if(state.State=="missing")await MessageDialog.Info(shell,
-            UiLang.T("Proton Drive CLI"),UiLang.T("Proton Drive CLI не найден"));
-        else if(state.State=="error")await MessageDialog.Info(shell,
-            UiLang.T("Proton Drive CLI"),state.Error);
+        else if(state.State is "missing" or "error" or "current" or "external")
+            await MessageDialog.Info(shell,"Proton Drive CLI",ProtonCliPresentation.Summary(state),
+                diagnostics:ProtonCliPresentation.Details(state));
     }
 
     private async Task OfferProtonCliUpdateAsync(ShellWindow shell)

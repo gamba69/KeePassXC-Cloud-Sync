@@ -800,6 +800,42 @@ Rejected(()=>ProtonCliUpdater.ParseIndex(indexHtml.Replace("/windows-x64/proton-
     System.Runtime.InteropServices.Architecture.X64),"Proton mismatched platform URL rejected");
 Rejected(()=>ProtonCliUpdater.ParseIndex("<html>missing index</html>",
     System.Runtime.InteropServices.Architecture.X64),"Proton malformed release index rejected");
+// Unknown version output is distinct from a known unsupported version and
+// retains the exact executable and release-index data for the result dialog.
+var cliChecking=new ProtonCliStatus("checking",Latest:"0.9.1",
+    Path:@"C:\Proton's Tools\proton-drive.exe",Stage:"installed-version");
+var cliUnknown=ProtonCliUpdater.CheckFailure(cliChecking,
+    new KeePassXC.CloudTransport.CloudTransportException("CLI_INCOMPATIBLE",
+        KeePassXC.CloudTransport.CloudFailureKind.Configuration,"CLI version output was not recognized"));
+Check(cliUnknown.State=="error" && cliUnknown.ErrorCode=="CLI_VERSION_UNRECOGNIZED" &&
+    cliUnknown.Latest==cliChecking.Latest && cliUnknown.Path==cliChecking.Path &&
+    cliUnknown.Stage==cliChecking.Stage,"unrecognized Proton CLI version preserves check context");
+var previousCliLanguage=UiLang.Selected;
+try
+{
+    UiLang.Use("en");
+    var cliDetails=ProtonCliPresentation.Details(cliUnknown)??"";
+    Check(ProtonCliPresentation.Summary(cliUnknown).Contains("does not mean",StringComparison.Ordinal) &&
+        !ProtonCliPresentation.Summary(cliUnknown).Contains(cliUnknown.Error,StringComparison.Ordinal) &&
+        cliDetails.Contains("CLI_VERSION_UNRECOGNIZED",StringComparison.Ordinal) &&
+        cliDetails.Contains(cliChecking.Path,StringComparison.Ordinal) &&
+        cliDetails.Contains("& 'C:\\Proton''s Tools\\proton-drive.exe' version",StringComparison.Ordinal) &&
+        cliDetails.Contains("0.9.1",StringComparison.Ordinal),
+        "Proton CLI unknown format explains uncertainty and gives the correctly quoted diagnostic command");
+    var indexError=ProtonCliUpdater.CheckFailure(cliChecking with {Stage="release-index"},
+        new HttpRequestException("Offline"));
+    Check(indexError.ErrorCode=="HTTP_TRANSPORT_FAILURE" &&
+        ProtonCliPresentation.Summary(indexError).Contains("release index",StringComparison.Ordinal) &&
+        !(ProtonCliPresentation.Details(indexError)??"").Contains("' version",StringComparison.Ordinal),
+        "release-index network failure is distinguished from local CLI version inspection");
+    var unsupported=ProtonCliUpdater.CheckFailure(cliChecking,
+        new KeePassXC.CloudTransport.CloudTransportException("CLI_UNSUPPORTED_VERSION",
+            KeePassXC.CloudTransport.CloudFailureKind.Configuration,"Unsupported Proton CLI version: 1.0.0"));
+    Check(unsupported.ErrorCode=="CLI_UNSUPPORTED_VERSION" &&
+        ProtonCliPresentation.Summary(unsupported).Contains("not supported",StringComparison.Ordinal),
+        "known unsupported CLI version is distinguished from unrecognized output");
+}
+finally{UiLang.Use(previousCliLanguage);}
 using(var activeProton=ProtonCliMaintenance.BeginUse())
 {
     using var competingUpdate=ProtonCliMaintenance.TryBeginUpdate();

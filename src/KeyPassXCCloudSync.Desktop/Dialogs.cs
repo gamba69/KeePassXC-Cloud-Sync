@@ -30,9 +30,9 @@ internal static class UiKit
         row.Children.Add(IconGlyph(icon??FluentUiIcons.ForAction(label),
             navigation?NavigationIconSize:16,primary,navigation));
         var caption=new TextBlock{Text=UiLang.T(label),
-            FontSize=navigation?UiTypography.NavigationSize:UiTypography.CaptionSize,
+            FontSize=navigation?UiTypography.NavigationSize:12,
             VerticalAlignment=VerticalAlignment.Center,TextWrapping=TextWrapping.NoWrap};
-        if(!navigation)caption.Foreground=primary?Brushes.White:LabelColor;
+        if(!navigation && primary)caption.Foreground=Brushes.White;
         row.Children.Add(caption);
         return row;
     }
@@ -42,19 +42,20 @@ internal static class UiKit
             navigation?new SolidColorBrush(ReferenceTabPalette.For(Dark).Text):LabelColor);
     internal static Button Button(string label,Action action,bool primary=false,string? icon=null,bool danger=false)
     {
-        var b=new Button{Content=IconLabel(label,icon,primary||danger),Padding=new Thickness(13,9),MinHeight=38,
+        var content=IconLabel(label,icon,primary||danger);
+        // A label and glyph are decorative; the native Button owns the hit target.
+        content.IsHitTestVisible=false;
+        var b=new Button{Content=content,ClickMode=ClickMode.Release,
             HorizontalContentAlignment=HorizontalAlignment.Center,VerticalContentAlignment=VerticalAlignment.Center};
-        if(primary||danger)
-        {
-            b.Background=new SolidColorBrush(Color.Parse(danger?"#BB3548":"#2876DB"));
-            b.Foreground=Brushes.White;
-        }
+        if(danger)b.Classes.Add("danger-action");
+        else if(primary)b.Classes.Add("primary-action");
         b.Click+=(_,_)=>action();return b;
     }
     internal static StackPanel Stack(int space=12,Orientation orientation=Orientation.Vertical)
         =>new(){Orientation=orientation,Spacing=space};
     internal static TextBox Input(string value,string placeholder="")=>new()
-    {Text=value,PlaceholderText=UiLang.T(placeholder),MinHeight=36,HorizontalAlignment=HorizontalAlignment.Stretch};
+    {Text=value,PlaceholderText=UiLang.T(placeholder),HorizontalAlignment=HorizontalAlignment.Stretch,
+        VerticalAlignment=VerticalAlignment.Center};
     internal static StackPanel Field(string caption,Control input)
     {
         var st=Stack(7);st.Children.Add(Text(caption,13,true));st.Children.Add(input);return st;
@@ -108,34 +109,15 @@ internal sealed class MessageDialog : Window
         text.Children.Add(UiKit.Text(body,13));
         if(!string.IsNullOrWhiteSpace(diagnostics))
         {
-            // Use the same application surface as the surrounding dialog, not
-            // the FluentTheme Expander's independent black/gray surfaces.
-            var disclosure=UiKit.Stack(0);
-            var details=UiKit.Card(disclosure,UiKit.Dark);
-            details.Padding=new Thickness(0);
-            var headerRow=new Grid{ColumnDefinitions=new ColumnDefinitions("*,Auto"),ColumnSpacing=8};
-            headerRow.Children.Add(UiKit.Text("Подробности проверки",13,true));
-            var arrow=UiKit.Text("▸",14,true);
-            Grid.SetColumn(arrow,1);headerRow.Children.Add(arrow);
-            var hover=new SolidColorBrush(Color.Parse(UiKit.Dark?"#243b56":"#dbeafe"));
-            var header=new Button{Content=headerRow,HorizontalAlignment=HorizontalAlignment.Stretch,
-                HorizontalContentAlignment=HorizontalAlignment.Stretch,Padding=new Thickness(12,9),
-                Background=details.Background,BorderBrush=details.BorderBrush,
-                BorderThickness=new Thickness(0),Foreground=UiKit.LabelColor};
-            header.Resources["ButtonBackground"]=details.Background!;
-            header.Resources["ButtonBackgroundPointerOver"]=hover;
-            header.Resources["ButtonBackgroundPressed"]=hover;
-            header.Resources["ButtonBorderBrushPointerOver"]=details.BorderBrush!;
-            header.Resources["ButtonBorderBrushPressed"]=details.BorderBrush!;
-            var detailBody=new Border{Child=UiKit.Text(diagnostics,12),Padding=new Thickness(12,8,12,12),
-                Background=details.Background,BorderBrush=details.BorderBrush,
-                BorderThickness=new Thickness(0,1,0,0),IsVisible=false};
-            header.Click+=(_,_)=>
+            // Opening the details dialog is already the disclosure action.
+            // Keep the original diagnostic text selectable (Ctrl+C), not localized.
+            var diagnosticText=new SelectableTextBlock
             {
-                detailBody.IsVisible=!detailBody.IsVisible;
-                arrow.Text=detailBody.IsVisible?"▾":"▸";
+                Name="MessageDiagnosticText",Text=diagnostics,FontSize=12,
+                Foreground=UiKit.LabelColor,TextWrapping=TextWrapping.Wrap
             };
-            disclosure.Children.Add(header);disclosure.Children.Add(detailBody);
+            var details=UiKit.Card(diagnosticText,UiKit.Dark);
+            details.Padding=new Thickness(9,6);
             text.Children.Add(details);
         }
         var card=UiKit.Card(text,UiKit.Dark);

@@ -77,22 +77,7 @@ internal sealed partial class ShellWindow
         // Both statuses must refresh even when the other page is not visible.
         var proton=ProtonCliUpdater.Status;
         if(_protonUpdateStatus is not null)
-        {
-            var caption=proton.State switch
-            {
-                "missing"=>"Proton Drive CLI не найден",
-                "checking"=>"Проверка Proton CLI…",
-                "current"=>"Proton CLI: актуальная версия",
-                "available"=>"Доступно обновление Proton Drive CLI",
-                "external"=>"Обновите выбранный Proton CLI вручную или выберите автоматический поиск.",
-                "error"=>"Ошибка проверки Proton CLI",
-                _=>"Proton CLI: обновления не проверялись"
-            };
-            _protonUpdateStatus.Text=UiLang.T(caption)+
-                (proton.Current.Length>0?" · "+proton.Current:"")+
-                (proton.Latest.Length>0 && proton.State=="available"?" → "+proton.Latest:"")+
-                (proton.State=="error"?"\n"+proton.Error:"");
-        }
+            _protonUpdateStatus.Text=ProtonCliPresentation.StatusText(proton);
         if(_checkProtonButton is not null)_checkProtonButton.IsEnabled=proton.State!="checking";
         if(_installProtonButton is not null)
         {

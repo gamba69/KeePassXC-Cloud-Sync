@@ -53,6 +53,8 @@ internal sealed partial class ShellWindow : Window
     private readonly List<(TextBlock Label,string CloudId)> _pollCountdownLabels=[];
     private readonly List<(TextBlock Label,string CloudId,int TimeoutSeconds)> _cloudActivityLabels=[];
     private readonly List<(TextBlock Label,string CloudId,string IdleState)> _cloudStateLabels=[];
+    private bool _pageInteractionHeld,_statusRefreshPending,_sharedReloadPending;
+    private int _pageInteractionSerial;
     private readonly DispatcherTimer _liveTimer=new(){Interval=TimeSpan.FromSeconds(1)};
     private readonly ITaskbarStatusIcons _taskbarStatusIcons=DesktopPlatform.Current.CreateTaskbarStatusIcons();
     private BrandStatus _taskbarStatus;
@@ -92,7 +94,6 @@ internal sealed partial class ShellWindow : Window
     private string _lastResult="Ожидание";
     private bool Dark=>_draft.Theme=="Тёмная" ||
         (_draft.Theme=="Системная" && ActualThemeVariant==ThemeVariant.Dark);
-    private Color BackgroundColor=>Color.Parse(Dark?"#101821":"#F4F7FB");
     private IBrush Fore=>new SolidColorBrush(Color.Parse(Dark?"#E9F0F9":"#182B40"));
     private IBrush Secondary=>new SolidColorBrush(Color.Parse(Dark?"#A2B6C9":"#64788D"));
     private IBrush Good=>new SolidColorBrush(Color.Parse(Dark?"#51CC93":"#17875C"));
@@ -219,6 +220,24 @@ internal sealed partial class ShellWindow : Window
         {
             if(e.Property==Window.WindowStateProperty)ObserveWindowState();
         };
+        // Observe the complete pointer gesture before a control consumes the event.
+        // In particular, a background state update must not detach the pressed Button
+        // before its native release-to-click handler has run.
+        AddHandler(PointerPressedEvent,(_,e)=>
+        {
+            if(e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)BeginPageInteraction();
+        },Avalonia.Interactivity.RoutingStrategies.Tunnel,handledEventsToo:true);
+        AddHandler(PointerReleasedEvent,(_,e)=>
+        {
+            if(!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)EndPageInteraction();
+        },Avalonia.Interactivity.RoutingStrategies.Tunnel,handledEventsToo:true);
+        AddHandler(PointerMovedEvent,(_,e)=>
+        {
+            // Recover if the mouse was released outside the window without capture.
+            if(e.Pointer.Type==PointerType.Mouse && !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+                EndPageInteraction();
+        },Avalonia.Interactivity.RoutingStrategies.Tunnel,handledEventsToo:true);
+        Deactivated+=(_,_)=>EndPageInteraction();
         // Only the one-line activity text is refreshed every second. No page rebuilds.
         _liveTimer.Tick+=(_,_)=>RefreshLiveStatus();
         _liveTimer.Start();
@@ -559,8 +578,12 @@ internal sealed partial class ShellWindow : Window
     }
     private void BuildShell()
     {
-        Background=new SolidColorBrush(BackgroundColor);
-        var root=new DockPanel();
+        // The exposed page area and the navigation strip must use the same
+        // Card Print window surface, not the former gray-blue Fluent region.
+        var tabPalette=ReferenceTabPalette.For(Dark);
+        var windowBrush=new SolidColorBrush(tabPalette.Window);
+        Background=windowBrush;
+        var root=new DockPanel{Background=windowBrush};
         // The light header must be light: the reference uses a black in-window
         // icon for light content themes. Do not add a logo backing rectangle.
         var header=new Grid{Height=76,Background=new SolidColorBrush(Color.Parse(Dark?"#172738":"#E9F1F8")),
@@ -594,7 +617,8 @@ internal sealed partial class ShellWindow : Window
         var themeItems=new[] {"Системная","Светлая","Тёмная"}
             .Select(x=>new ComboBoxItem{Tag=x,Content=UiLang.ThemeName(x)}).ToArray();
         var theme=new ComboBox{Width=132,ItemsSource=themeItems,
-            SelectedItem=themeItems.First(x=>(string)x.Tag! == _draft.Theme),MinHeight=34};
+            SelectedItem=themeItems.First(x=>(string)x.Tag! == _draft.Theme)};
+        theme.Classes.Add("header-select");
         themeRow.Children.Add(theme);
         theme.SelectionChanged+=(_,_)=>
         {
@@ -613,7 +637,7 @@ internal sealed partial class ShellWindow : Window
         };
         var language=new ComboBox
         {
-            Width=142,MinHeight=34,ItemsSource=languageItems,
+            Width=142,ItemsSource=languageItems,
             SelectedItem=languageItems.First(x=>x.Code==_draft.Language),
             // Never abbreviate the chosen language in the selector.
             ItemTemplate=new FuncDataTemplate<LanguageChoice>((item,_)=>
@@ -621,6 +645,7 @@ internal sealed partial class ShellWindow : Window
             SelectionBoxItemTemplate=new FuncDataTemplate<LanguageChoice>((item,_)=>
                 new TextBlock{Text=item.Short})
         };
+        language.Classes.Add("header-select");
         themeRow.Children.Add(language);
         language.SelectionChanged+=(_,_)=>
         {
@@ -677,13 +702,12 @@ internal sealed partial class ShellWindow : Window
         // Match Card Print's MainWindow.axaml: a thin KpBorderBrush frame
         // surrounds the tabs AND their content, with a small inset from the
         // header. The TabItems remain adjacent, without extra separator lines.
-        var tabPalette=ReferenceTabPalette.For(Dark);
         var navigation=new Grid
         {
             Name="MainNavigationTabs",
             ColumnDefinitions=new ColumnDefinitions("*,Auto"),
             MinHeight=29,
-            Background=new SolidColorBrush(tabPalette.Window)
+            Background=windowBrush
         };
         var mainTabs=UiKit.Stack(0,Orientation.Horizontal);
         var aboutTabs=UiKit.Stack(0,Orientation.Horizontal);
@@ -732,6 +756,7 @@ internal sealed partial class ShellWindow : Window
         var tabAreaFrame=new Border
         {
             Name="MainContentFrame",
+            Background=windowBrush,
             Margin=new Thickness(8),
             BorderBrush=new SolidColorBrush(tabPalette.Border),
             BorderThickness=new Thickness(1),
@@ -761,6 +786,8 @@ internal sealed partial class ShellWindow : Window
     private void RefreshCurrentPage()
     {
         if(_pageContent is null)return;
+        // An explicit navigation/action rebuild already includes the latest state.
+        _statusRefreshPending=false;
         _liveStatus=null;
         _statusHeadline=null;
         _pollCountdownLabels.Clear();
@@ -808,6 +835,30 @@ internal sealed partial class ShellWindow : Window
                 ?"Синхронизация…":CloudStatusLabel(idleState));
         RefreshDiagnosticsActivity();
     }
+    // The methods are also exercised by the headless UI regression suite.
+    internal void BeginPageInteraction()
+    {
+        _pageInteractionHeld=true;
+        _pageInteractionSerial++;
+    }
+    internal void EndPageInteraction()
+    {
+        if(!_pageInteractionHeld)return;
+        var serial=_pageInteractionSerial;
+        // Tunnel release precedes the target Button's Click. Post, do not rebuild
+        // synchronously, and ignore a queued release from an older gesture.
+        Dispatcher.UIThread.Post(()=>
+        {
+            if(!_pageInteractionHeld || serial!=_pageInteractionSerial)return;
+            _pageInteractionHeld=false;
+            if(_sharedReloadPending)
+            {
+                _sharedReloadPending=false;
+                ReloadDraft();
+            }
+            if(_statusRefreshPending)RefreshCurrentPage();
+        },DispatcherPriority.Background);
+    }
     internal void UpdateStatus(AppState state)
     {
         var conflictChanged=_state?.Conflict!=state.Conflict ||
@@ -815,12 +866,20 @@ internal sealed partial class ShellWindow : Window
         _state=state;
         // History statistics are explicitly refreshed by the user: do not repeatedly
         // cancel a background filesystem scan on every engine status update.
-        if(_page is 0 or 1 or 2 || (_page==5 && conflictChanged))RefreshCurrentPage();
+        if(_page is 0 or 1 or 2 || (_page==5 && conflictChanged))
+        {
+            if(_pageInteractionHeld)_statusRefreshPending=true;
+            else RefreshCurrentPage();
+        }
     }
     internal void ShowProblem(string heading,string message)
     {
         _app.OpenWindow();
         _=MessageDialog.Info(this,heading,UiErrorDisplay.Present(message));
     }
-    internal void ReloadSharedConfiguration()=>ReloadDraft();
+    internal void ReloadSharedConfiguration()
+    {
+        if(_pageInteractionHeld)_sharedReloadPending=true;
+        else ReloadDraft();
+    }
 }

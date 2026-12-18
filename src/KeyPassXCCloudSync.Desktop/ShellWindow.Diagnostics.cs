@@ -48,7 +48,7 @@ internal sealed partial class ShellWindow : Window
             // Reports and the notification smoke test remain available.
             b.IsEnabled=i>=4 || !_testing && !_saving;
             b.Margin=new Thickness(0,0,i==actions.Length-1?0:5,0);
-            b.Padding=new Thickness(6,9);
+            b.Padding=new Thickness(6,3);
             b.HorizontalAlignment=i==actions.Length-1?
                 HorizontalAlignment.Right:HorizontalAlignment.Left;
             if(b.Content is StackPanel iconLabel)
@@ -717,8 +717,6 @@ internal sealed partial class ShellWindow : Window
             _protectedDataScan=scan;
             _=RefreshProtectedDataAsync(baseDir,rows,total,warning,refresh!,scan);
         },icon:"refresh");
-        refresh.Padding=new Thickness(11,6);
-        refresh.MinHeight=32;
         Grid.SetColumn(refresh,1);
         header.Children.Add(refresh);
         header.Margin=new Thickness(0,0,0,7);
@@ -781,6 +779,7 @@ internal sealed partial class ShellWindow : Window
                 HorizontalAlignment=HorizontalAlignment.Stretch,
                 Background=Brushes.Transparent,BorderThickness=new Thickness(0),
                 MinHeight=46};
+            open.Classes.Add("folder-row");
             open.Click+=(_,_)=>OpenData(folderName);
             ToolTip.SetTip(open,UiLang.T("Открыть папку"));
             grid.Children.Add(open);
@@ -794,14 +793,9 @@ internal sealed partial class ShellWindow : Window
             // geometry looked like a tray at 19 px. Keep a small hit target,
             // independently centered within the folder-action column.
             var openFolder=new Button{Content=UiKit.IconGlyph("folder",18),
-                Width=30,Height=30,MinWidth=30,MinHeight=30,
-                Padding=new Thickness(0),
-                Background=new SolidColorBrush(Color.Parse(Dark?"#425267":"#DEE7F1")),
-                BorderThickness=new Thickness(0),CornerRadius=new CornerRadius(5),
-                HorizontalContentAlignment=HorizontalAlignment.Center,
-                VerticalContentAlignment=VerticalAlignment.Center,
                 HorizontalAlignment=HorizontalAlignment.Center,
                 VerticalAlignment=VerticalAlignment.Center};
+            openFolder.Classes.Add("icon-tool");
             openFolder.Click+=(_,_)=>OpenData(folderName);
             ToolTip.SetTip(openFolder,UiLang.T("Открыть папку"));
             Grid.SetColumn(openFolder,3);grid.Children.Add(openFolder);
