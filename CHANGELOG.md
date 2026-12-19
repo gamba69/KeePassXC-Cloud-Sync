@@ -4,6 +4,12 @@ All notable application and repository changes are recorded here, newest first.
 This is the only release-history document. All other documentation describes
 only the latest application behavior.
 
+## [11.1.1] - 2026-12-19
+
+### Fixed
+
+- Upgrade KeePassXC.CloudTransport to 2.1.1 to recognize the official Proton Drive CLI 0.9.x version banner, including build metadata, without mistaking the SDK version for the CLI version. This restores installed CLI version and update checks for the observed output.
+
 ## [11.1.0] - 2026-12-18
 
 ### Improved
