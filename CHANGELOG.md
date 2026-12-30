@@ -4,6 +4,12 @@ All notable application and repository changes are recorded here, newest first.
 This is the only release-history document. All other documentation describes
 only the latest application behavior.
 
+## [11.1.2] - 2026-12-29
+
+### Changed
+
+- USB backups now use the database name and local copy time, for example `Passwords 2026-12-29 20-45-49.kdbx`. Existing UTC names still count toward the backup interval and retention limit.
+
 ## [11.1.1] - 2026-12-19
 
 ### Fixed

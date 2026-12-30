@@ -32,10 +32,11 @@ internal interface IUsbBackupVolumes
     UsbBackupVolume? Find(string serial);
 }
 
-// Only final, verified files with this exact naming scheme participate in retention and scheduling.
+// Only final, verified files with recognized names participate in retention and scheduling.
 internal static class UsbBackupService
 {
-    private const string TimestampFormat="yyyyMMdd'T'HHmmssfffffff'Z'";
+    private const string TimestampFormat="yyyy-MM-dd HH-mm-ss";
+    private const string LegacyTimestampFormat="yyyyMMdd'T'HHmmssfffffff'Z'";
     internal sealed record Result(string Path,string? CleanupError);
     private sealed record Entry(string Path,DateTimeOffset Created);
 
@@ -72,8 +73,8 @@ internal static class UsbBackupService
             Directory.CreateDirectory(dir);
             VerifyDirectory(dir);
         }
-        var prefix=Path.GetFileNameWithoutExtension(localFile)+"-usb-";
-        var existing=Enumerate(dir,prefix);
+        var stem=Path.GetFileNameWithoutExtension(localFile);
+        var existing=Enumerate(dir,stem);
         if(!IsDue(existing.Count==0?null:existing.Max(x=>x.Created),clock(),settings.IntervalDays))return null;
         CheckVolume();
         var temporary=Path.Combine(dir,".kpcs-usb-"+Guid.NewGuid().ToString("N")+".tmp");
@@ -102,8 +103,22 @@ internal static class UsbBackupService
                 throw new IOException("KDBX changed during backup; copy rejected.");
             CheckVolume();
             VerifyFolder(root,settings.Folder);
-            destination=Path.Combine(dir,prefix+clock().UtcDateTime.ToString(TimestampFormat,CultureInfo.InvariantCulture)+".kdbx");
-            File.Move(temporary,destination,false);
+            var basename=Path.Combine(dir,stem+" "+clock().LocalDateTime.ToString(TimestampFormat,CultureInfo.InvariantCulture));
+            for(var number=1;;number++)
+            {
+                var suffix=number==1?"":"-"+number.ToString(CultureInfo.InvariantCulture);
+                destination=basename+suffix+".kdbx";
+                try
+                {
+                    File.Move(temporary,destination,false);
+                    break;
+                }
+                catch(IOException) when(File.Exists(destination))
+                {
+                    CheckVolume();
+                    VerifyFolder(root,settings.Folder);
+                }
+            }
             ownsTemporary=false;
         }
         finally
@@ -116,7 +131,7 @@ internal static class UsbBackupService
         try
         {
             CheckVolume();
-            foreach(var old in Enumerate(dir,prefix).OrderByDescending(x=>x.Created).Skip(settings.KeepCopies))
+            foreach(var old in Enumerate(dir,stem).OrderByDescending(x=>x.Created).Skip(settings.KeepCopies))
             {
                 CheckVolume();
                 VerifyFolder(root,settings.Folder);
@@ -148,17 +163,38 @@ internal static class UsbBackupService
         if((a&FileAttributes.Directory)==0 || (a&FileAttributes.ReparsePoint)!=0)
             throw new IOException("Unsafe backup directory: "+directory);
     }
-    private static List<Entry> Enumerate(string directory,string prefix)
+    private static bool TryReadLocalTime(ReadOnlySpan<char> stamp,out DateTimeOffset created)
+    {
+        created=default;
+        if(stamp.Length>TimestampFormat.Length)
+        {
+            var suffix=stamp[TimestampFormat.Length..];
+            if(suffix.Length<2 || suffix[0]!='-' || suffix[1]=='0' ||
+               !int.TryParse(suffix[1..],NumberStyles.None,CultureInfo.InvariantCulture,out var number) || number<2)
+                return false;
+            stamp=stamp[..TimestampFormat.Length];
+        }
+        return DateTimeOffset.TryParseExact(stamp,TimestampFormat,CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeLocal,out created);
+    }
+
+    private static List<Entry> Enumerate(string directory,string stem)
     {
         var entries=new List<Entry>();
+        var prefix=stem+" ";
+        var legacyPrefix=stem+"-usb-";
         foreach(var path in Directory.EnumerateFiles(directory,"*.kdbx",SearchOption.TopDirectoryOnly))
         {
-            var name=Path.GetFileName(path);
-            if(!name.StartsWith(prefix,StringComparison.OrdinalIgnoreCase) ||
-                !name.EndsWith(".kdbx",StringComparison.OrdinalIgnoreCase))continue;
-            var timestamp=name.Substring(prefix.Length,name.Length-prefix.Length-5);
-            if(!DateTimeOffset.TryParseExact(timestamp,TimestampFormat,CultureInfo.InvariantCulture,
-                DateTimeStyles.AssumeUniversal|DateTimeStyles.AdjustToUniversal,out var created))continue;
+            if(!path.EndsWith(".kdbx",StringComparison.OrdinalIgnoreCase))continue;
+            var name=Path.GetFileNameWithoutExtension(path);
+            DateTimeOffset created;
+            if(name.StartsWith(prefix,StringComparison.OrdinalIgnoreCase))
+            {
+                if(!TryReadLocalTime(name.AsSpan(prefix.Length),out created))continue;
+            }
+            else if(!name.StartsWith(legacyPrefix,StringComparison.OrdinalIgnoreCase) ||
+                !DateTimeOffset.TryParseExact(name.AsSpan(legacyPrefix.Length),LegacyTimestampFormat,CultureInfo.InvariantCulture,
+                    DateTimeStyles.AssumeUniversal|DateTimeStyles.AdjustToUniversal,out created))continue;
             if((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)continue;
             entries.Add(new(path,created));
         }

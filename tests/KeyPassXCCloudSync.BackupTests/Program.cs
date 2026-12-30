@@ -16,10 +16,11 @@ internal static class Program
             Run("unrelated files are never deleted",Unrelated);
             Run("database path must be a file",DirectoryNotDatabase);
             Run("USB interval and retention",UsbIntervalRetention);
+            Run("USB legacy names and collisions",UsbNames);
             Run("USB rejects invalid or missing sources",UsbInvalidSource);
             Run("USB rejects traversal and disconnected volumes",UsbUnsafe);
             Run("USB interval survives drive letter changes",UsbMovedVolume);
-            Console.WriteLine($"[SUMMARY] BackupTests: {_passed}/10 passed.");
+            Console.WriteLine($"[SUMMARY] BackupTests: {_passed}/11 passed.");
             return 0;
         }
         catch(Exception ex){TestReporter.Unhandled("BackupTests",ex);return 1;}
@@ -62,7 +63,31 @@ internal static class Program
         now=now.AddDays(7);
         Assert(RunCopy() is not null,"third backup missing");
         Assert(!File.Exists(first!.Path) && File.Exists(unrelated),"incorrect retention");
-        Assert(Directory.GetFiles(Path.Combine(root,"offline"),"Vault-usb-*.kdbx").Length==2,"retention count wrong");
+        Assert(Directory.GetFiles(Path.Combine(root,"offline"),"Vault *.kdbx").Length==2,"retention count wrong");
+    });
+    private static void UsbNames()=>WithFixture((root,local,_)=>
+    {
+        WriteSyntheticHeader(local);
+        var dir=Directory.CreateDirectory(Path.Combine(root,"offline")).FullName;
+        var legacy=Path.Combine(dir,"Vault-usb-20261222T1845490000000Z.kdbx");
+        File.Copy(local,legacy);
+        var now=new DateTimeOffset(2026,12,29,18,45,49,TimeSpan.Zero);
+        var options=UsbSettings() with {KeepCopies=1};
+        UsbBackupService.Result? Copy(DateTimeOffset time)=>
+            UsbBackupService.CreateIfDue(local,root,options,()=>true,default,()=>time);
+        Assert(Copy(now.AddSeconds(-1)) is null,"legacy interval ignored");
+        var stem=Path.Combine(dir,"Vault "+now.LocalDateTime.ToString("yyyy-MM-dd HH-mm-ss",System.Globalization.CultureInfo.InvariantCulture));
+        var other=Path.Combine(dir,"Vault 2020-01-01 12-00-00-01.kdbx");
+        File.WriteAllText(other,"unrelated");
+        var first=Copy(now);
+        Assert(first?.Path==stem+".kdbx" && !File.Exists(legacy) && File.Exists(other),"local name or retention wrong");
+        options=options with {KeepCopies=3};
+        var calls=0;
+        var second=UsbBackupService.CreateIfDue(local,root,options,()=>true,default,
+            ()=>++calls==1?now.AddDays(8):now);
+        Assert(second?.Path==stem+"-2.kdbx" && File.Exists(first!.Path),"collision handling failed");
+        File.Delete(first!.Path);
+        Assert(Copy(now.AddDays(1)) is null,"numbered copy ignored");
     });
     private static void UsbInvalidSource()=>WithFixture((root,local,_)=>
     {

@@ -200,6 +200,8 @@ Keep at least the configured retention set: by default, a minimum of 20 backups 
 
 In Settings, under the local backup options, select a folder on the connected backup drive, enable automatic USB backups, set the interval and retention count, and save. The filesystem serial identifies the drive regardless of its letter. Formatting requires selecting the drive again. A fixed local volume may also be selected because some USB SSDs and encrypted devices report themselves as fixed drives.
 
+For example, a backup of `Passwords.kdbx` is named `Passwords 2026-12-29 20-45-49.kdbx` using the computer’s local time. If the name is taken, the next copy gets a suffix such as `-2`. Older `-usb-` names still count toward the interval and retention limit. Reserve these filename patterns for automatic backups in the selected folder.
+
 The application checks approximately every ten seconds while running, including in the tray and with synchronization disabled. It backs up only the local encrypted KDBX, without cloud access or decryption. The most recent published USB backup for the same database filename in the selected folder sets the minimum interval (24 hours per day). Use separate folders for unrelated databases with the same filename. Old copies are removed only after a verified new copy is published. A desktop notification reports success or failure. Keep the drive disconnected between backups and use Windows safe removal after copying finishes.
 
 ## New computer and multi-cloud topology
